@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/Primitives";
 import { TicTacToeBoard } from "@/components/games/TicTacToeBoard";
 import { PoolBoard } from "@/components/games/PoolBoard";
+import { ShuffleboardBoard } from "@/components/games/ShuffleboardBoard";
 import { DotsAndBoxesBoard } from "@/components/games/DotsAndBoxesBoard";
 import {
   SudokuBoard,
@@ -38,6 +39,10 @@ import {
 import { NewGameModal } from "@/components/games/NewGameModal";
 import { isDotsAndBoxesState } from "@/lib/games/dotsAndBoxes";
 import { formatSudokuSettings, isSudokuState } from "@/lib/games/sudoku";
+import {
+  formatShuffleboardSettings,
+  isShuffleboardState,
+} from "@/lib/games/shuffleboard";
 import type {
   FamilyGame,
   GameMode,
@@ -234,6 +239,28 @@ export function GamesTab({
           currentUser={currentUser}
           submitting={busyGameId === selectedGame.id}
           onMakeMove={(move) => void handleMove(selectedGame.id, move)}
+          onRespondInvite={(decision) =>
+            void handleInviteAction(selectedGame.id, decision)
+          }
+          onForfeit={() => void handleForfeit(selectedGame.id)}
+          onRematch={() => void handleRematch(selectedGame)}
+          onBack={() => {
+            setConfirmForfeitId(null);
+            onSelectGame(null);
+          }}
+        />
+      );
+    }
+
+    if (selectedGame.gameType === "shuffleboard") {
+      return (
+        <ShuffleboardBoard
+          key={selectedGame.id}
+          game={selectedGame}
+          currentUser={currentUser}
+          submitting={busyGameId === selectedGame.id}
+          onMakeMove={(move) => void handleMove(selectedGame.id, move)}
+          onSyncNow={onSyncGame ? () => onSyncGame(selectedGame.id) : undefined}
           onRespondInvite={(decision) =>
             void handleInviteAction(selectedGame.id, decision)
           }
@@ -768,6 +795,10 @@ export function GamesTab({
                         {g.gameType === "sudoku" && isSudokuState(g.state)
                           ? ` · ${formatSudokuSettings(g.state)}`
                           : ""}
+                        {g.gameType === "shuffleboard" &&
+                        isShuffleboardState(g.state)
+                          ? ` · ${formatShuffleboardSettings(g.state)}`
+                          : ""}
                         {g.rematchOfId ? " · Rematch" : ""}
                       </span>
                       <span>·</span>
@@ -891,6 +922,10 @@ export function GamesTab({
                         {g.gameType === "sudoku" && isSudokuState(g.state)
                           ? ` · ${formatSudokuSettings(g.state)}`
                           : ""}
+                        {g.gameType === "shuffleboard" &&
+                        isShuffleboardState(g.state)
+                          ? ` · ${formatShuffleboardSettings(g.state)}`
+                          : ""}
                       </span>
                       <span>·</span>
                       <span suppressHydrationWarning>
@@ -930,7 +965,7 @@ export function GamesTab({
         {activeGames.length === 0 ? (
           <EmptyState
             text="No active games right now"
-            sub="Challenge a family member to Tic-Tac-Toe, 8-Ball Pool, Dots & Boxes, or Versus Sudoku."
+            sub="Challenge a family member to Tic-Tac-Toe, 8-Ball Pool, Dots & Boxes, Versus Sudoku, or Shuffleboard."
             actionLabel="Start a Game"
             onAction={() => setNewGameOpen(true)}
           />
@@ -1025,13 +1060,25 @@ export function GamesTab({
                             <span>·</span>
                           </>
                         )}
+                      {g.gameType === "shuffleboard" &&
+                        isShuffleboardState(g.state) && (
+                          <>
+                            <span>
+                              Rd {g.state.round} ·{" "}
+                              {g.state.scores[g.players[0]] ?? 0}–
+                              {g.state.scores[g.players[1]] ?? 0} (
+                              {formatShuffleboardSettings(g.state)})
+                            </span>
+                            <span>·</span>
+                          </>
+                        )}
                       {g.gameType === "sudoku" && isSudokuState(g.state) ? (
                         <span>{formatSudokuSettings(g.state)}</span>
                       ) : (
                         <>
                           <span>
                             {g.moves.length}{" "}
-                            {g.gameType === "pool"
+                            {g.gameType === "pool" || g.gameType === "shuffleboard"
                               ? g.moves.length === 1
                                 ? "shot"
                                 : "shots"
@@ -1451,6 +1498,23 @@ export function GamesTab({
                               : ""}
                           </span>
                         )}
+                        {g.gameType === "shuffleboard" &&
+                          isShuffleboardState(g.state) && (
+                            <span
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                padding: "2px 7px",
+                                borderRadius: 999,
+                                background: "var(--bg-subtle)",
+                                color: "var(--text-secondary)",
+                              }}
+                            >
+                              {formatShuffleboardSettings(g.state)} ·{" "}
+                              {g.state.scores[p1Id] ?? 0}–
+                              {g.state.scores[p2Id] ?? 0}
+                            </span>
+                          )}
                         {isPassAndPlay && (
                           <span
                             style={{
@@ -1523,8 +1587,8 @@ export function GamesTab({
       >
         <Gamepad2 size={14} />
         <span>
-          Tic-Tac-Toe, 8-Ball Pool, Dots &amp; Boxes &amp; Versus Sudoku are
-          live — more family games coming soon!
+          Tic-Tac-Toe, 8-Ball Pool, Dots &amp; Boxes, Versus Sudoku &amp;
+          Shuffleboard are live — more family games coming soon!
         </span>
       </div>
 

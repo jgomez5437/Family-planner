@@ -17,6 +17,11 @@ import {
   type SudokuDifficulty,
   type SudokuTimeLimit,
 } from "@/lib/games/sudoku";
+import {
+  DEFAULT_SHUFFLEBOARD_TARGET,
+  SHUFFLEBOARD_TARGET_OPTIONS,
+  type ShuffleboardTargetScore,
+} from "@/lib/games/shuffleboard";
 import { GAME_DEFINITIONS, getGameDefinition } from "@/lib/games/registry";
 import { useMembers } from "@/components/MembersContext";
 import { AvatarDot, FieldLabel, ModalShell } from "@/components/ui/Primitives";
@@ -53,6 +58,8 @@ export function NewGameModal({
   const [sudokuTime, setSudokuTime] = useState<SudokuTimeLimit>(
     DEFAULT_SUDOKU_OPTIONS.timeLimitMinutes
   );
+  const [shuffleboardTarget, setShuffleboardTarget] =
+    useState<ShuffleboardTargetScore>(DEFAULT_SHUFFLEBOARD_TARGET);
   const remoteOnly = Boolean(getGameDefinition(gameType)?.remoteOnly);
 
   const otherMembers = useMemo(
@@ -104,7 +111,9 @@ export function NewGameModal({
                 boardMode: sudokuBoardMode,
                 timeLimitMinutes: sudokuTime,
               }
-            : undefined,
+            : gameType === "shuffleboard"
+              ? { targetScore: shuffleboardTarget }
+              : undefined,
     });
     setSubmitting(false);
     if (err) {
@@ -343,6 +352,31 @@ export function NewGameModal({
                   </button>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {/* Shuffleboard Target Score */}
+        {gameType === "shuffleboard" && (
+          <div style={{ marginBottom: 16 }}>
+            <FieldLabel>Play to</FieldLabel>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(3, 1fr)",
+                gap: 8,
+              }}
+            >
+              {SHUFFLEBOARD_TARGET_OPTIONS.map((opt) => (
+                <OptionCard
+                  key={opt.score}
+                  selected={shuffleboardTarget === opt.score}
+                  onClick={() => setShuffleboardTarget(opt.score)}
+                  label={opt.label}
+                  subtitle={opt.subtitle}
+                  center
+                />
+              ))}
             </div>
           </div>
         )}
