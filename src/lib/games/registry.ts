@@ -9,6 +9,7 @@ import { poolGame } from "./pool";
 import { dotsAndBoxesGame } from "./dotsAndBoxes";
 import { sudokuGame } from "./sudoku";
 import { shuffleboardGame } from "./shuffleboard";
+import { miniGolfGame } from "./miniGolf";
 import type { GameDefinition } from "./types";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -18,6 +19,7 @@ export const GAME_DEFINITIONS: GameDefinition<any, any>[] = [
   dotsAndBoxesGame,
   sudokuGame,
   shuffleboardGame,
+  miniGolfGame,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -27,6 +29,7 @@ export const GAME_DEFINITION_BY_ID: Record<GameTypeId, GameDefinition<any, any>>
   dots_and_boxes: dotsAndBoxesGame,
   sudoku: sudokuGame,
   shuffleboard: shuffleboardGame,
+  mini_golf: miniGolfGame,
 };
 
 export function getGameDefinition(

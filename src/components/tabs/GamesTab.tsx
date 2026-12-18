@@ -31,6 +31,7 @@ import {
 import { TicTacToeBoard } from "@/components/games/TicTacToeBoard";
 import { PoolBoard } from "@/components/games/PoolBoard";
 import { ShuffleboardBoard } from "@/components/games/ShuffleboardBoard";
+import { MiniGolfBoard } from "@/components/games/MiniGolfBoard";
 import { DotsAndBoxesBoard } from "@/components/games/DotsAndBoxesBoard";
 import {
   SudokuBoard,
@@ -43,6 +44,10 @@ import {
   formatShuffleboardSettings,
   isShuffleboardState,
 } from "@/lib/games/shuffleboard";
+import {
+  formatMiniGolfSettings,
+  isMiniGolfState,
+} from "@/lib/games/miniGolf";
 import type {
   FamilyGame,
   GameMode,
@@ -261,6 +266,28 @@ export function GamesTab({
           currentUser={currentUser}
           submitting={busyGameId === selectedGame.id}
           onMakeMove={(move) => void handleMove(selectedGame.id, move)}
+          onSyncNow={onSyncGame ? () => onSyncGame(selectedGame.id) : undefined}
+          onRespondInvite={(decision) =>
+            void handleInviteAction(selectedGame.id, decision)
+          }
+          onForfeit={() => void handleForfeit(selectedGame.id)}
+          onRematch={() => void handleRematch(selectedGame)}
+          onBack={() => {
+            setConfirmForfeitId(null);
+            onSelectGame(null);
+          }}
+        />
+      );
+    }
+
+    if (selectedGame.gameType === "mini_golf") {
+      return (
+        <MiniGolfBoard
+          key={selectedGame.id}
+          game={selectedGame}
+          currentUser={currentUser}
+          submitting={busyGameId === selectedGame.id}
+          onMakeMove={(move) => handleMove(selectedGame.id, move)}
           onSyncNow={onSyncGame ? () => onSyncGame(selectedGame.id) : undefined}
           onRespondInvite={(decision) =>
             void handleInviteAction(selectedGame.id, decision)
@@ -800,6 +827,10 @@ export function GamesTab({
                         isShuffleboardState(g.state)
                           ? ` · ${formatShuffleboardSettings(g.state)}`
                           : ""}
+                        {g.gameType === "mini_golf" &&
+                        isMiniGolfState(g.state)
+                          ? ` · ${formatMiniGolfSettings(g.state)}`
+                          : ""}
                         {g.rematchOfId ? " · Rematch" : ""}
                       </span>
                       <span>·</span>
@@ -927,6 +958,10 @@ export function GamesTab({
                         isShuffleboardState(g.state)
                           ? ` · ${formatShuffleboardSettings(g.state)}`
                           : ""}
+                        {g.gameType === "mini_golf" &&
+                        isMiniGolfState(g.state)
+                          ? ` · ${formatMiniGolfSettings(g.state)}`
+                          : ""}
                       </span>
                       <span>·</span>
                       <span suppressHydrationWarning>
@@ -966,7 +1001,7 @@ export function GamesTab({
         {activeGames.length === 0 ? (
           <EmptyState
             text="No active games right now"
-            sub="Challenge a family member to Tic-Tac-Toe, 8-Ball Pool, Dots & Boxes, Versus Sudoku, or Shuffleboard."
+            sub="Challenge a family member to Tic-Tac-Toe, 8-Ball Pool, Dots & Boxes, Versus Sudoku, Shuffleboard, or Mini Golf."
             actionLabel="Start a Game"
             onAction={() => setNewGameOpen(true)}
           />
@@ -1073,6 +1108,17 @@ export function GamesTab({
                             <span>·</span>
                           </>
                         )}
+                      {g.gameType === "mini_golf" &&
+                        isMiniGolfState(g.state) && (
+                          <>
+                            <span>
+                              Hole {g.state.holeIndex + 1}/{g.state.totalHoles} ·{" "}
+                              {g.state.totalStrokes[g.players[0]] ?? 0}–
+                              {g.state.totalStrokes[g.players[1]] ?? 0}
+                            </span>
+                            <span>·</span>
+                          </>
+                        )}
                       {g.gameType === "sudoku" && isSudokuState(g.state) ? (
                         <span>{formatSudokuSettings(g.state)}</span>
                       ) : (
@@ -1083,13 +1129,17 @@ export function GamesTab({
                               ? g.moves.length === 1
                                 ? "shot"
                                 : "shots"
-                              : g.gameType === "dots_and_boxes"
+                              : g.gameType === "mini_golf"
                                 ? g.moves.length === 1
-                                  ? "line"
-                                  : "lines"
-                                : g.moves.length === 1
-                                  ? "move"
-                                  : "moves"}
+                                  ? "putt"
+                                  : "putts"
+                                : g.gameType === "dots_and_boxes"
+                                  ? g.moves.length === 1
+                                    ? "line"
+                                    : "lines"
+                                  : g.moves.length === 1
+                                    ? "move"
+                                    : "moves"}
                           </span>
                           <span>·</span>
                           <span suppressHydrationWarning>
@@ -1516,6 +1566,23 @@ export function GamesTab({
                               {g.state.scores[p2Id] ?? 0}
                             </span>
                           )}
+                        {g.gameType === "mini_golf" &&
+                          isMiniGolfState(g.state) && (
+                            <span
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                padding: "2px 7px",
+                                borderRadius: 999,
+                                background: "var(--bg-subtle)",
+                                color: "var(--text-secondary)",
+                              }}
+                            >
+                              {formatMiniGolfSettings(g.state)} ·{" "}
+                              {g.state.totalStrokes[p1Id] ?? 0}–
+                              {g.state.totalStrokes[p2Id] ?? 0}
+                            </span>
+                          )}
                         {isPassAndPlay && (
                           <span
                             style={{
@@ -1588,8 +1655,8 @@ export function GamesTab({
       >
         <Gamepad2 size={14} />
         <span>
-          Tic-Tac-Toe, 8-Ball Pool, Dots &amp; Boxes, Versus Sudoku &amp;
-          Shuffleboard are live — more family games coming soon!
+          Tic-Tac-Toe, 8-Ball Pool, Dots &amp; Boxes, Versus Sudoku,
+          Shuffleboard &amp; Mini Golf are live — more family games coming soon!
         </span>
       </div>
 

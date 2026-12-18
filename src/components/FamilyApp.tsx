@@ -2048,7 +2048,11 @@ export default function FamilyApp({
               currentUser
             );
           }
-          if (saved.gameType !== "pool" && saved.gameType !== "shuffleboard") {
+          if (
+            saved.gameType !== "pool" &&
+            saved.gameType !== "shuffleboard" &&
+            saved.gameType !== "mini_golf"
+          ) {
             fireToast("It's a draw! 🤝");
           }
         } else if (saved.winnerId) {
@@ -2063,7 +2067,11 @@ export default function FamilyApp({
               saved.winnerId
             );
           }
-          if (saved.gameType !== "pool" && saved.gameType !== "shuffleboard") {
+          if (
+            saved.gameType !== "pool" &&
+            saved.gameType !== "shuffleboard" &&
+            saved.gameType !== "mini_golf"
+          ) {
             const winnerName =
               saved.mode === "remote" && saved.winnerId === currentUser
                 ? "You"
@@ -2419,7 +2427,8 @@ export default function FamilyApp({
                   g.id === selectedGameId &&
                   (g.gameType === "pool" ||
                     g.gameType === "sudoku" ||
-                    g.gameType === "shuffleboard")
+                    g.gameType === "shuffleboard" ||
+                    g.gameType === "mini_golf")
               )
                 ? undefined
                 : "fade-up"
