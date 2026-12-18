@@ -1855,12 +1855,16 @@ export default function FamilyApp({
     gameMutationSeqRef.current += 1;
     pendingGameMutationsRef.current += 1;
     try {
-      const res = await fetch("/api/games", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
-      });
-      const json = (await res.json()) as {
+      const res = await fetchWithTimeout(
+        "/api/games",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        },
+        15_000
+      );
+      const json = (await res.json().catch(() => ({}))) as {
         game?: FamilyGame;
         error?: string;
         serverNow?: string;

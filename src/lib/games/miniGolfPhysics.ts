@@ -27,7 +27,6 @@ const FAIRWAY_DECEL = 115;
 const BRIDGE_DECEL = 135;
 const ROUGH_DECEL = 265;
 const SAND_DECEL = 490;
-const SLOPE_HOLD_ACCEL = 42;
 const STOP_SPEED = 5.0;
 const LOW_SPEED_SETTLE_THRESHOLD = 26;
 const LOW_SPEED_EXTRA_ACCEL = 115;
@@ -387,10 +386,82 @@ export function findFreeTeeSpot(
   return { x: round2(hole.tee.x), y: round2(hole.tee.y) };
 }
 
+function isPointInWater(x: number, y: number, hole: HoleDef): boolean {
+  for (let i = 0; i < hole.bridgeZones.length; i++) {
+    if (pointInRect(x, y, hole.bridgeZones[i])) return false;
+  }
+  for (let i = 0; i < hole.waterZones.length; i++) {
+    if (pointInRect(x, y, hole.waterZones[i])) return true;
+  }
+  return false;
+}
+
+/** Finds a clear dry fairway spot near (targetX, targetY) for water respawn without overlapping other balls. */
+function findFreeRespawnSpot(
+  hole: HoleDef,
+  targetX: number,
+  targetY: number,
+  occupiedBalls: readonly GolfBallState[]
+): Vec2 {
+  const minBallDistSq = (BALL_RADIUS * 2 + 2) ** 2;
+  const isClearOfBalls = (cx: number, cy: number) => {
+    for (let i = 0; i < occupiedBalls.length; i++) {
+      const b = occupiedBalls[i];
+      if (!b.onCourse || b.holed) continue;
+      const dx = cx - b.x;
+      const dy = cy - b.y;
+      if (dx * dx + dy * dy < minBallDistSq) return false;
+    }
+    return true;
+  };
+
+  if (isClearOfBalls(targetX, targetY)) {
+    return { x: round2(targetX), y: round2(targetY) };
+  }
+
+  const isValidSpot = (cx: number, cy: number) => {
+    if (!isClearOfBalls(cx, cy)) return false;
+    if (!isPointInFairway(cx, cy, hole)) return false;
+    if (isPointInWater(cx, cy, hole)) return false;
+    for (let i = 0; i < hole.walls.length; i++) {
+      const w = hole.walls[i];
+      if (distToSegment(cx, cy, w.x1, w.y1, w.x2, w.y2) < BALL_RADIUS + 1) {
+        return false;
+      }
+    }
+    for (let i = 0; i < hole.bumpers.length; i++) {
+      const bmp = hole.bumpers[i];
+      const dx = cx - bmp.x;
+      const dy = cy - bmp.y;
+      const minR = BALL_RADIUS + bmp.r + 1;
+      if (dx * dx + dy * dy < minR * minR) return false;
+    }
+    return true;
+  };
+
+  const radii = [24, 32, 42, 54, 68];
+  const angles = 16;
+  for (let rIdx = 0; rIdx < radii.length; rIdx++) {
+    const r = radii[rIdx];
+    for (let aIdx = 0; aIdx < angles; aIdx++) {
+      const a = (aIdx / angles) * Math.PI * 2;
+      const cx = targetX + Math.cos(a) * r;
+      const cy = targetY + Math.sin(a) * r;
+      if (isValidSpot(cx, cy)) {
+        return { x: round2(cx), y: round2(cy) };
+      }
+    }
+  }
+
+  return findFreeTeeSpot(hole, occupiedBalls, "");
+}
+
 interface SimGolfBall {
   owner: MemberId;
   x: number;
   y: number;
+  prevX: number;
+  prevY: number;
   vx: number;
   vy: number;
   q: Quat;
@@ -402,6 +473,7 @@ interface SimGolfBall {
   preShotQ: Quat;
   inWater: boolean;
   inSandPrev: boolean;
+  stuckSteps: number;
   dropStep: number;
   dropStartX: number;
   dropStartY: number;
@@ -431,6 +503,8 @@ export function simulateMiniGolfPutt(
       owner: b.owner,
       x: b.x,
       y: b.y,
+      prevX: b.x,
+      prevY: b.y,
       vx: 0,
       vy: 0,
       q: [startQ[0], startQ[1], startQ[2], startQ[3]],
@@ -442,6 +516,7 @@ export function simulateMiniGolfPutt(
       preShotQ: [startQ[0], startQ[1], startQ[2], startQ[3]],
       inWater: false,
       inSandPrev: false,
+      stuckSteps: 0,
       dropStep: b.holed ? DROP_SUBSTEPS : 0,
       dropStartX: b.x,
       dropStartY: b.y,
@@ -554,15 +629,7 @@ export function simulateMiniGolfPutt(
   const diameterSq = diameter * diameter;
   const cupOuterR = CUP_RADIUS + BALL_RADIUS * 0.25;
 
-  const isInWaterAt = (x: number, y: number): boolean => {
-    for (let i = 0; i < hole.bridgeZones.length; i++) {
-      if (pointInRect(x, y, hole.bridgeZones[i])) return false;
-    }
-    for (let i = 0; i < hole.waterZones.length; i++) {
-      if (pointInRect(x, y, hole.waterZones[i])) return true;
-    }
-    return false;
-  };
+  const isInWaterAt = (x: number, y: number): boolean => isPointInWater(x, y, hole);
 
   for (let step = 1; step <= MAX_STEPS; step++) {
     const simTime = step * DT;
@@ -598,6 +665,8 @@ export function simulateMiniGolfPutt(
         continue;
       }
 
+      b.prevX = b.x;
+      b.prevY = b.y;
       b.x += b.vx * DT;
       b.y += b.vy * DT;
 
@@ -816,14 +885,6 @@ export function simulateMiniGolfPutt(
       }
       const slopeMag = Math.hypot(slopeAx, slopeAy);
 
-      // Skip already-stationary balls on flat/gentle surfaces
-      if (b.vx === 0 && b.vy === 0 && slopeMag <= SLOPE_HOLD_ACCEL) {
-        continue;
-      }
-
-      b.vx += slopeAx * DT;
-      b.vy += slopeAy * DT;
-
       let inBridge = false;
       for (let z = 0; z < hole.bridgeZones.length; z++) {
         if (pointInRect(b.x, b.y, hole.bridgeZones[z])) {
@@ -850,24 +911,35 @@ export function simulateMiniGolfPutt(
         }
       }
 
-      const preSpd = Math.hypot(b.vx, b.vy);
-      if (inSand && !b.inSandPrev && preSpd > 65) {
-        pushSound("sand", Math.min(1, preSpd / 450), b.x, b.y);
-      }
-      b.inSandPrev = inSand;
-
-      let decel = inBridge
+      const surfaceDecel = inBridge
         ? BRIDGE_DECEL
         : inSand
           ? SAND_DECEL
           : inRough
             ? ROUGH_DECEL
             : FAIRWAY_DECEL;
-      if (slopeMag <= SLOPE_HOLD_ACCEL && preSpd < LOW_SPEED_SETTLE_THRESHOLD) {
+      const slopeOvercomesFriction = slopeMag > surfaceDecel;
+
+      // Skip already-stationary balls when static surface friction holds the slope
+      if (b.vx === 0 && b.vy === 0 && !slopeOvercomesFriction) {
+        continue;
+      }
+
+      b.vx += slopeAx * DT;
+      b.vy += slopeAy * DT;
+
+      const preSpd = Math.hypot(b.vx, b.vy);
+      if (inSand && !b.inSandPrev && preSpd > 65) {
+        pushSound("sand", Math.min(1, preSpd / 450), b.x, b.y);
+      }
+      b.inSandPrev = inSand;
+
+      let decel = surfaceDecel;
+      if (!slopeOvercomesFriction && preSpd < LOW_SPEED_SETTLE_THRESHOLD) {
         decel += LOW_SPEED_EXTRA_ACCEL * (1 - preSpd / LOW_SPEED_SETTLE_THRESHOLD);
       }
 
-      if (preSpd <= STOP_SPEED && slopeMag <= SLOPE_HOLD_ACCEL) {
+      if (preSpd <= STOP_SPEED && !slopeOvercomesFriction) {
         b.vx = 0;
         b.vy = 0;
       } else if (preSpd > 0) {
@@ -877,9 +949,15 @@ export function simulateMiniGolfPutt(
         b.vy *= ratio;
       }
 
+      if (slopeOvercomesFriction && Math.hypot(b.x - b.prevX, b.y - b.prevY) < 0.015) {
+        b.stuckSteps += 1;
+      } else {
+        b.stuckSteps = 0;
+      }
+
       // Hard clamp after steep-slope/decel ticks
       const postSpd = Math.hypot(b.vx, b.vy);
-      if (postSpd > STOP_SPEED || slopeMag > SLOPE_HOLD_ACCEL) {
+      if (postSpd > STOP_SPEED || (slopeOvercomesFriction && b.stuckSteps < 48)) {
         integrateQuatInPlace(b.q, b.vx, b.vy, DT);
         anyActive = true;
       } else {
@@ -895,36 +973,48 @@ export function simulateMiniGolfPutt(
     if (!anyActive) break;
   }
 
-  const finalBalls: GolfBallState[] = sim.map((b) => {
-    if (b.inWater) {
-      return {
-        owner: b.owner,
-        x: round2(b.preShotX),
-        y: round2(b.preShotY),
-        onCourse: b.wasOnCourse,
-        holed: false,
-        q: roundQuat(b.preShotQ),
-      };
-    }
-    if (b.holed) {
-      return {
-        owner: b.owner,
-        x: hole.cup.x,
-        y: hole.cup.y,
-        onCourse: true,
-        holed: true,
-        q: roundQuat(b.q),
-      };
-    }
-    return {
+  const finalBalls: GolfBallState[] = new Array(sim.length);
+  const placedBalls: GolfBallState[] = [];
+  for (let i = 0; i < sim.length; i++) {
+    const b = sim[i];
+    if (b.inWater) continue;
+    const placed: GolfBallState = b.holed
+      ? {
+          owner: b.owner,
+          x: hole.cup.x,
+          y: hole.cup.y,
+          onCourse: true,
+          holed: true,
+          q: roundQuat(b.q),
+        }
+      : {
+          owner: b.owner,
+          x: round2(b.x),
+          y: round2(b.y),
+          onCourse: b.onCourse,
+          holed: false,
+          q: roundQuat(b.q),
+        };
+    finalBalls[i] = placed;
+    placedBalls.push(placed);
+  }
+  for (let i = 0; i < sim.length; i++) {
+    const b = sim[i];
+    if (!b.inWater) continue;
+    const spot = b.wasOnCourse
+      ? findFreeRespawnSpot(hole, b.preShotX, b.preShotY, placedBalls)
+      : { x: round2(b.preShotX), y: round2(b.preShotY) };
+    const placed: GolfBallState = {
       owner: b.owner,
-      x: round2(b.x),
-      y: round2(b.y),
-      onCourse: b.onCourse,
+      x: spot.x,
+      y: spot.y,
+      onCourse: b.wasOnCourse,
       holed: false,
-      q: roundQuat(b.q),
+      q: roundQuat(b.preShotQ),
     };
-  });
+    finalBalls[i] = placed;
+    placedBalls.push(placed);
+  }
 
   return {
     finalBalls,

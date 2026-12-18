@@ -53,6 +53,7 @@ import {
   formatRelativePar,
   getParThroughHoles,
   isMiniGolfState,
+  miniGolfGame,
   type MiniGolfHoleResult,
   type MiniGolfMove,
 } from "@/lib/games/miniGolf";
@@ -993,6 +994,7 @@ interface QueuedPutt {
   holeEnd: MiniGolfHoleResult | null;
   seq: number;
   isReplay: boolean;
+  returnToHoleEnd?: boolean;
 }
 
 export function MiniGolfBoard({
@@ -1044,32 +1046,17 @@ export function MiniGolfBoard({
     [p1Id]
   );
 
-  // Lock page scroll completely while in full-screen Mini Golf + Escape to exit
+  // Lock page scroll completely while in full-screen Mini Golf
   useEffect(() => {
     const prevBody = document.body.style.overflow;
     const prevHtml = document.documentElement.style.overflow;
     document.body.style.overflow = "hidden";
     document.documentElement.style.overflow = "hidden";
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        setScorecardOpen((open) => {
-          if (open) return false;
-          setConfirmForfeit((cf) => {
-            if (cf) return false;
-            onBack();
-            return false;
-          });
-          return false;
-        });
-      }
-    }
-    document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = prevBody;
       document.documentElement.style.overflow = prevHtml;
     };
-  }, [onBack]);
+  }, []);
 
   // Measure viewport & stage
   const [windowW, setWindowW] = useState<number>(1024);
@@ -1116,6 +1103,28 @@ export function MiniGolfBoard({
   const mutedRef = useRef<boolean>(false);
   const [confirmForfeit, setConfirmForfeit] = useState<boolean>(false);
   const [scorecardOpen, setScorecardOpen] = useState<boolean>(false);
+  const confirmForfeitRef = useRef<boolean>(false);
+  confirmForfeitRef.current = confirmForfeit;
+  const scorecardOpenRef = useRef<boolean>(false);
+  scorecardOpenRef.current = scorecardOpen;
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (scorecardOpenRef.current) {
+        setScorecardOpen(false);
+        return;
+      }
+      if (confirmForfeitRef.current) {
+        setConfirmForfeit(false);
+        return;
+      }
+      onBack();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onBack]);
+
   const [shotToast, setShotToast] = useState<string | null>(null);
   const [isAnimating, setIsAnimating] = useState<boolean>(false);
   const [animRunId, setAnimRunId] = useState<number>(0);
@@ -1149,6 +1158,7 @@ export function MiniGolfBoard({
   const trailRef = useRef<Map<MemberId, Vec2[]>>(new Map());
 
   const animMetaRef = useRef<{
+    seq: number;
     holeIndex: number;
     launchPhase: number;
     preHoleStrokes: Record<MemberId, number>;
@@ -1157,6 +1167,7 @@ export function MiniGolfBoard({
     summary: string;
     holeEnd: MiniGolfHoleResult | null;
     isReplay: boolean;
+    returnToHoleEnd?: boolean;
     finalBalls: GolfBallState[];
   } | null>(null);
 
@@ -1299,6 +1310,7 @@ export function MiniGolfBoard({
     animStartRef.current = 0;
     trailRef.current = new Map();
     animMetaRef.current = {
+      seq: shot.seq,
       holeIndex: shot.holeIndex,
       launchPhase: shot.move.launchPhase,
       preHoleStrokes: { ...shot.preHoleStrokes },
@@ -1307,6 +1319,7 @@ export function MiniGolfBoard({
       summary: shot.summary,
       holeEnd: shot.holeEnd,
       isReplay: shot.isReplay,
+      returnToHoleEnd: shot.returnToHoleEnd,
       finalBalls: sim.finalBalls,
     };
     suppressNextToastRef.current = false;
@@ -1332,7 +1345,7 @@ export function MiniGolfBoard({
         spawnConfetti(hole.cup.x, hole.cup.y);
         playMiniGolfSound("celebrate", 0.9, mutedRef.current);
       }
-      if (meta.holeEnd && !isCompleted && !meta.isReplay) {
+      if (meta.holeEnd && !isCompleted && (!meta.isReplay || meta.returnToHoleEnd)) {
         setPendingHoleEnd(meta.holeEnd);
         setPendingHoleBalls(meta.finalBalls);
         setPendingHoleIndex(meta.holeIndex);
@@ -1356,7 +1369,7 @@ export function MiniGolfBoard({
     }
     pendingShotsRef.current = [];
     const meta = animMetaRef.current;
-    if (meta?.holeEnd && !isCompleted && !meta.isReplay) {
+    if (meta?.holeEnd && !isCompleted && (!meta.isReplay || meta.returnToHoleEnd)) {
       setPendingHoleEnd(meta.holeEnd);
       setPendingHoleBalls(meta.finalBalls);
       setPendingHoleIndex(meta.holeIndex);
@@ -1380,6 +1393,16 @@ export function MiniGolfBoard({
       setPendingHoleIndex(null);
       setIsAnimating(false);
       lastAnimatedSeqRef.current = seq;
+      return;
+    }
+    if (
+      seq === lastAnimatedSeqRef.current &&
+      state.lastShot &&
+      animMetaRef.current &&
+      animMetaRef.current.seq === seq
+    ) {
+      animMetaRef.current.summary = state.lastShot.summary;
+      animMetaRef.current.holeEnd = state.lastShot.holeEnd;
       return;
     }
     if (seq > lastAnimatedSeqRef.current && state.lastShot) {
@@ -1429,6 +1452,22 @@ export function MiniGolfBoard({
   }, [pendingHoleBalls, state.balls]);
 
   const activeShooterId = game.currentTurnId || currentUser;
+
+  useEffect(() => {
+    if (isPulling) return;
+    const hole = getHoleByIndex(state.holeIndex);
+    const shooterBall = state.balls.find((b) => b.owner === activeShooterId);
+    const start =
+      shooterBall && shooterBall.onCourse && !shooterBall.holed
+        ? { x: shooterBall.x, y: shooterBall.y }
+        : findFreeTeeSpot(hole, state.balls, activeShooterId);
+    const dx = hole.cup.x - start.x;
+    const dy = hole.cup.y - start.y;
+    if (Math.hypot(dx, dy) > 1) {
+      setPullAngle(Math.atan2(dy, dx));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.holeIndex, activeShooterId]);
 
   // Helper to paint a single static/ambient frame
   const paintFrame = useCallback(
@@ -1616,9 +1655,13 @@ export function MiniGolfBoard({
 
       for (const b of ordered) {
         if (b.holed) continue;
-        const visibleOnCourse =
-          b.onCourse ||
-          (showAim && canInteractNow && b.owner === activeShooterId);
+        const showActiveTeeBall =
+          showAim &&
+          isActive &&
+          !pendingHoleEnd &&
+          !isCompleted &&
+          b.owner === activeShooterId;
+        const visibleOnCourse = b.onCourse || showActiveTeeBall;
         if (!visibleOnCourse) continue;
         let bx = b.x;
         let by = b.y;
@@ -1660,6 +1703,9 @@ export function MiniGolfBoard({
     },
     [
       vp,
+      isActive,
+      pendingHoleEnd,
+      isCompleted,
       canInteractNow,
       staticDisplayBalls,
       activeShooterId,
@@ -1670,6 +1716,11 @@ export function MiniGolfBoard({
     ]
   );
 
+  const paintFrameRef = useRef(paintFrame);
+  paintFrameRef.current = paintFrame;
+  const finishCurrentAnimationRef = useRef(finishCurrentAnimation);
+  finishCurrentAnimationRef.current = finishCurrentAnimation;
+
   // Static & Live Ambient Loop (smoothly animates moving obstacles, water shimmer, slopes & confetti)
   useEffect(() => {
     if (isAnimating) return;
@@ -1679,10 +1730,12 @@ export function MiniGolfBoard({
     if (!ctx) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const hasAmbient =
+    const hasContinuousAmbient =
       displayHole.movingObstacles.length > 0 ||
       displayHole.waterZones.length > 0 ||
-      displayHole.slopeZones.length > 0 ||
+      displayHole.slopeZones.length > 0;
+    const hasAmbient =
+      hasContinuousAmbient ||
       confettiRef.current.length > 0 ||
       bumperPulseRef.current.size > 0;
 
@@ -1734,7 +1787,15 @@ export function MiniGolfBoard({
 
     const loop = (now: number) => {
       drawNow(now);
-      idleRafRef.current = window.requestAnimationFrame(loop);
+      if (
+        hasContinuousAmbient ||
+        confettiRef.current.length > 0 ||
+        bumperPulseRef.current.size > 0
+      ) {
+        idleRafRef.current = window.requestAnimationFrame(loop);
+      } else {
+        idleRafRef.current = null;
+      }
     };
     idleRafRef.current = window.requestAnimationFrame(loop);
     return () => {
@@ -1764,6 +1825,7 @@ export function MiniGolfBoard({
     const FRAME_MS = 1000 / 60;
 
     const tick = (now: number) => {
+      if (liveClockStartRef.current === 0) liveClockStartRef.current = now;
       if (animStartRef.current === 0) animStartRef.current = now;
       const elapsed = Math.max(0, now - animStartRef.current);
       const frames = animFramesRef.current;
@@ -1860,7 +1922,7 @@ export function MiniGolfBoard({
         };
       });
 
-      paintFrame(
+      paintFrameRef.current(
         ctx,
         dpr,
         hole,
@@ -1873,7 +1935,7 @@ export function MiniGolfBoard({
 
       if (frameFloat >= maxIdx) {
         animRafRef.current = null;
-        finishCurrentAnimation();
+        finishCurrentAnimationRef.current();
         return;
       }
       animRafRef.current = window.requestAnimationFrame(tick);
@@ -1886,7 +1948,7 @@ export function MiniGolfBoard({
         animRafRef.current = null;
       }
     };
-  }, [isAnimating, animRunId, vp, paintFrame, finishCurrentAnimation]);
+  }, [isAnimating, animRunId, vp]);
 
   // Slingshot Drag-Anywhere Pointer Handlers
   const maxPullPx = useMemo(
@@ -1902,6 +1964,15 @@ export function MiniGolfBoard({
       launchPhase: Math.round((((livePhaseRef.current % 1000) + 1000) % 1000) * 10000) / 10000,
     };
 
+    const shooterId = game.currentTurnId || currentUser;
+    const previewRes = miniGolfGame.validateAndApplyMove({
+      state,
+      move,
+      playerId: shooterId,
+      players: game.players,
+    });
+    const localLastShot = previewRes.ok ? previewRes.nextState.lastShot : null;
+
     const prevSeq = state.lastShot?.seq ?? 0;
     const expectedSeq = (state.shotCount || 0) + 1;
     lastAnimatedSeqRef.current = expectedSeq;
@@ -1915,9 +1986,9 @@ export function MiniGolfBoard({
         power: move.power,
         launchPhase: move.launchPhase ?? 0,
       },
-      by: game.currentTurnId || currentUser,
-      summary: "",
-      holeEnd: null,
+      by: shooterId,
+      summary: localLastShot?.summary ?? "",
+      holeEnd: localLastShot?.holeEnd ?? null,
       seq: expectedSeq,
       isReplay: false,
     });
@@ -1935,6 +2006,9 @@ export function MiniGolfBoard({
         pendingShotsRef.current = [];
         suppressNextToastRef.current = true;
         animMetaRef.current = null;
+        setPendingHoleEnd(null);
+        setPendingHoleBalls(null);
+        setPendingHoleIndex(null);
         lastAnimatedSeqRef.current = prevSeq;
         setIsAnimating(false);
       }
@@ -2027,10 +2101,10 @@ export function MiniGolfBoard({
     isAnimating && animMetaRef.current
       ? animMetaRef.current.preTotalStrokes
       : state.totalStrokes;
-  const parCompleted =
-    (state.holeHistory || [])
-      .filter((h) => !(isAnimating && animMetaRef.current?.holeEnd?.holeNumber === h.holeNumber))
-      .reduce((acc, h) => acc + h.par, 0);
+  const completedHistory = (state.holeHistory || []).filter(
+    (h) => !(isAnimating && animMetaRef.current?.holeEnd?.holeNumber === h.holeNumber)
+  );
+  const parCompleted = completedHistory.reduce((acc, h) => acc + h.par, 0);
 
   const activeTurnMember = game.currentTurnId
     ? memberById(game.currentTurnId)
@@ -2105,9 +2179,13 @@ export function MiniGolfBoard({
     const color = colorForPlayer(player.id);
     const hStrokes = hudHoleStrokes[player.id] ?? 0;
     const tStrokes = hudTotalStrokes[player.id] ?? 0;
+    const completedStrokes = completedHistory.reduce(
+      (sum, h) => sum + (h.strokes[player.id] ?? 0),
+      0
+    );
     const isTurn = !isAnimating && !pendingHoleEnd && isActive && game.currentTurnId === player.id;
     const rel =
-      parCompleted > 0 ? formatRelativePar(tStrokes, parCompleted) : null;
+      parCompleted > 0 ? formatRelativePar(completedStrokes, parCompleted) : null;
 
     return (
       <div
@@ -2181,9 +2259,7 @@ export function MiniGolfBoard({
   };
 
   const renderScorecardTable = () => {
-    const history = (state.holeHistory || []).filter(
-      (h) => !(isAnimating && animMetaRef.current?.holeEnd?.holeNumber === h.holeNumber)
-    );
+    const history = completedHistory;
     const totalPar = getParThroughHoles(state.totalHoles);
     const t1 = hudTotalStrokes[p1Id] ?? 0;
     const t2 = hudTotalStrokes[p2Id] ?? 0;
@@ -2556,27 +2632,29 @@ export function MiniGolfBoard({
           />
 
           {/* Hole badge overlay (top-left of stage) */}
-          <div
-            style={{
-              position: "absolute",
-              top: 10,
-              left: 10,
-              background: "rgba(12, 28, 19, 0.8)",
-              backdropFilter: "blur(6px)",
-              border: "1px solid rgba(180, 240, 195, 0.18)",
-              borderRadius: 12,
-              padding: "5px 10px",
-              pointerEvents: "none",
-              zIndex: 8,
-            }}
-          >
-            <div style={{ fontSize: 11.5, fontWeight: 800, color: "#86EFAC" }}>
-              Hole {displayHole.number}/{state.totalHoles} · Par {displayHole.par}
+          {!isPulling && (
+            <div
+              style={{
+                position: "absolute",
+                top: 10,
+                left: 10,
+                background: "rgba(12, 28, 19, 0.8)",
+                backdropFilter: "blur(6px)",
+                border: "1px solid rgba(180, 240, 195, 0.18)",
+                borderRadius: 12,
+                padding: "5px 10px",
+                pointerEvents: "none",
+                zIndex: 8,
+              }}
+            >
+              <div style={{ fontSize: 11.5, fontWeight: 800, color: "#86EFAC" }}>
+                Hole {displayHole.number}/{state.totalHoles} · Par {displayHole.par}
+              </div>
+              <div style={{ fontSize: 10.5, fontWeight: 600, color: "rgba(244,239,231,0.78)" }}>
+                {displayHole.name}
+              </div>
             </div>
-            <div style={{ fontSize: 10.5, fontWeight: 600, color: "rgba(244,239,231,0.78)" }}>
-              {displayHole.name}
-            </div>
-          </div>
+          )}
 
           {/* Live Slingshot Power Pill */}
           {isPulling && (
@@ -3002,6 +3080,7 @@ export function MiniGolfBoard({
                             holeEnd: state.lastShot.holeEnd,
                             seq: state.lastShot.seq,
                             isReplay: true,
+                            returnToHoleEnd: true,
                           });
                         }
                       }}
@@ -3142,7 +3221,9 @@ export function MiniGolfBoard({
                           {tot}
                         </div>
                         <div style={{ fontSize: 11, color: "rgba(244,239,231,0.68)" }}>
-                          {formatRelativePar(tot, totPar)} (Par {totPar})
+                          {game.outcome === "forfeit"
+                            ? `${(state.holeHistory || []).length}/${state.totalHoles} holes finished`
+                            : `${formatRelativePar(tot, totPar)} (Par ${totPar})`}
                         </div>
                       </div>
                     );
@@ -3267,7 +3348,7 @@ export function MiniGolfBoard({
 
             {renderScorecardTable()}
 
-            {state.lastShot && (
+            {state.lastShot && !isAnimating && (
               <div
                 style={{
                   background: "rgba(255,255,255,0.04)",

@@ -279,13 +279,18 @@ console.log("Physics calibration (slopes, sand, water, cup lip-out, bumping, mov
     0,
     { recordFrames: false }
   );
+  const bumpSep = Math.hypot(
+    bumpWater.finalBalls[0].x - bumpWater.finalBalls[1].x,
+    bumpWater.finalBalls[0].y - bumpWater.finalBalls[1].y
+  );
   check(
     bumpWater.opponentBumped &&
       bumpWater.opponentWaterByBump &&
       !bumpWater.shooterWaterHazard &&
-      bumpWater.finalBalls[1].x === 180 &&
-      bumpWater.finalBalls[1].y === 600,
-    "bumping opponent into water resets opponent to lie without shooter penalty"
+      isPointInFairway(bumpWater.finalBalls[1].x, bumpWater.finalBalls[1].y, h6) &&
+      Math.hypot(bumpWater.finalBalls[1].x - 180, bumpWater.finalBalls[1].y - 600) <= 32 &&
+      bumpSep >= BALL_RADIUS * 2,
+    `bumping opponent into water resets opponent near lie without overlap (sep=${bumpSep.toFixed(1)}, b=(${bumpWater.finalBalls[1].x},${bumpWater.finalBalls[1].y}))`
   );
 
   // Moving obstacles: different launch times produce distinct outcomes on Hole 5 & 8
@@ -448,6 +453,150 @@ console.log("Match lifecycle, honors, stroke cap, water penalty & rounding…");
       JSON.stringify(rawRes.nextState.balls) === JSON.stringify(replay.finalBalls),
       "unrounded putt matches replay of normalizedMove bit-for-bit"
     );
+  }
+
+  /* ---------- 5. Regression Tests (Slope Hang, Water Respawn Overlap, Honors) ---------- */
+  console.log("Regression checks (gentle slope settlement, respawn overlap, honors)…");
+  {
+    const gentleSlopes: { label: string; holeIdx: number; x: number; y: number }[] = [
+      { label: "Hole 8 green slope (ax=-65)", holeIdx: 7, x: 300, y: 210 },
+      { label: "Hole 7 canyon slope (ax=75)", holeIdx: 6, x: 260, y: 475 },
+      { label: "Hole 9 lower slope (ax=70)", holeIdx: 8, x: 280, y: 725 },
+      { label: "Hole 4 backstop slope (ay=115)", holeIdx: 3, x: 300, y: 135 },
+    ];
+    for (const s of gentleSlopes) {
+      const hole = MINI_GOLF_HOLES[s.holeIdx];
+      const res = simulateMiniGolfPutt(
+        hole,
+        makePair({ x: s.x, y: s.y, onCourse: true }, { onCourse: false }),
+        A,
+        0,
+        0.08,
+        0,
+        { recordFrames: true }
+      );
+      check(
+        res.frames.length < 300,
+        `${s.label}: settles quickly without 14s hang (frames=${res.frames.length})`
+      );
+    }
+
+    // Water respawn when opponent ends on shooter's pre-shot spot
+    const h6 = MINI_GOLF_HOLES[5];
+    const bumpAndSplash = simulateMiniGolfPutt(
+      h6,
+      makePair({ x: 180, y: 650, onCourse: true }, { x: 180, y: 590, onCourse: true }),
+      A,
+      -Math.PI / 2,
+      0.45,
+      0,
+      { recordFrames: false }
+    );
+    // Direct test: shooter starts at (180, 620) aimed into water, opponent sits right on (180, 620) after bump?
+    // Even cleaner: simulate bumping opponent from (180, 580) into water while A rests, or force exact preShot overlap:
+    const overlapTest = simulateMiniGolfPutt(
+      h6,
+      makePair({ x: 180, y: 620, onCourse: true }, { x: 180, y: 620, onCourse: true }),
+      A,
+      -Math.PI / 2,
+      0.45,
+      0,
+      { recordFrames: false }
+    );
+    const oa = overlapTest.finalBalls.find((b) => b.owner === A)!;
+    const ob = overlapTest.finalBalls.find((b) => b.owner === B)!;
+    const sep = Math.hypot(oa.x - ob.x, oa.y - ob.y);
+    check(
+      overlapTest.shooterWaterHazard &&
+        !ob.holed &&
+        isPointInFairway(oa.x, oa.y, h6) &&
+        !(h6.waterZones.some((z) => pointInRect(oa.x, oa.y, z)) &&
+          !h6.bridgeZones.some((z) => pointInRect(oa.x, oa.y, z))) &&
+        sep >= BALL_RADIUS * 2,
+      `water respawn avoids overlapping opponent ball (sep=${sep.toFixed(1)}, a=(${oa.x},${oa.y}), b=(${ob.x},${ob.y}))`
+    );
+    // Keep unused warning away by asserting sanity on bumpAndSplash too
+    check(
+      bumpAndSplash.opponentWaterByBump || bumpAndSplash.shooterWaterHazard,
+      "Hole 6 Lagoon water hazard triggers cleanly"
+    );
+
+    // Honors transfer to hole winner (B beats A on Hole 1), then persist on tie (Hole 2)
+    const h1 = MINI_GOLF_HOLES[0];
+    let honorsState: MiniGolfState = {
+      ...createInitialMiniGolfState(players, { totalHoles: 3 }),
+      honorsId: A,
+      balls: makePair(
+        { x: h1.cup.x, y: h1.cup.y + 180, onCourse: true },
+        { x: h1.cup.x, y: h1.cup.y + 42, onCourse: true }
+      ),
+    };
+    // A misses (1 stroke), B sinks (1 stroke), A sinks (2 strokes) -> B wins Hole 1
+    const m1 = miniGolfGame.validateAndApplyMove({
+      state: honorsState,
+      move: { angle: Math.PI / 2, power: 0.1 },
+      playerId: A,
+      players,
+    });
+    check(m1.ok, "honors test move 1 valid");
+    if (m1.ok) {
+      honorsState = m1.nextState;
+      const m2 = miniGolfGame.validateAndApplyMove({
+        state: honorsState,
+        move: { angle: -Math.PI / 2, power: 0.18 },
+        playerId: B,
+        players,
+      });
+      check(m2.ok, "honors test move 2 valid");
+      if (m2.ok) {
+        honorsState = {
+          ...m2.nextState,
+          balls: m2.nextState.balls.map((b) =>
+            b.owner === A ? { ...b, x: h1.cup.x, y: h1.cup.y + 42 } : b
+          ),
+        };
+        const m3 = miniGolfGame.validateAndApplyMove({
+          state: honorsState,
+          move: { angle: -Math.PI / 2, power: 0.18 },
+          playerId: A,
+          players,
+        });
+        check(
+          m3.ok && m3.nextState.honorsId === B && m3.nextTurnId === B,
+          "hole winner (B) receives honors on next hole"
+        );
+        if (m3.ok) {
+          // Now tie Hole 2 -> honors stay with B
+          const h2 = MINI_GOLF_HOLES[1];
+          let tieH2: MiniGolfState = {
+            ...m3.nextState,
+            balls: makePair(
+              { x: h2.cup.x, y: h2.cup.y + 42, onCourse: true },
+              { x: h2.cup.x, y: h2.cup.y + 42, onCourse: true }
+            ),
+          };
+          const t1 = miniGolfGame.validateAndApplyMove({
+            state: tieH2,
+            move: { angle: -Math.PI / 2, power: 0.18 },
+            playerId: B,
+            players,
+          });
+          if (t1.ok) {
+            tieH2 = t1.nextState;
+            const t2 = miniGolfGame.validateAndApplyMove({
+              state: tieH2,
+              move: { angle: -Math.PI / 2, power: 0.18 },
+              playerId: A,
+              players,
+            });
+            check(
+              t2.ok && t2.nextState.honorsId === B && t2.nextTurnId === B,
+              "honors persist with B after tied hole"
+            );
+          }
+        }
+      }
+    }
   }
 }
 
