@@ -115,6 +115,64 @@ function useIsDesktop(): boolean {
   return isDesktop;
 }
 
+const GAME_STATUS_RANK: Record<FamilyGame["status"], number> = {
+  pending: 0,
+  active: 1,
+  declined: 2,
+  cancelled: 2,
+  completed: 3,
+};
+
+function isIncomingGameFresherOrEqual(
+  prev: FamilyGame,
+  incoming: FamilyGame
+): boolean {
+  const prevRank = GAME_STATUS_RANK[prev.status] ?? 0;
+  const incRank = GAME_STATUS_RANK[incoming.status] ?? 0;
+  if (incRank < prevRank) return false;
+  if (incRank > prevRank) return true;
+  const prevMoves = prev.moves?.length ?? 0;
+  const incMoves = incoming.moves?.length ?? 0;
+  if (incMoves < prevMoves) return false;
+  if (incMoves > prevMoves) return true;
+  const prevTs = Date.parse(prev.updatedAt);
+  const incTs = Date.parse(incoming.updatedAt);
+  if (!Number.isNaN(prevTs) && !Number.isNaN(incTs) && incTs < prevTs) {
+    return false;
+  }
+  return true;
+}
+
+function mergeFreshGame(prev: FamilyGame, incoming: FamilyGame): FamilyGame {
+  return isIncomingGameFresherOrEqual(prev, incoming) ? incoming : prev;
+}
+
+function mergeFreshGames(
+  prevList: FamilyGame[],
+  incomingList: FamilyGame[]
+): FamilyGame[] {
+  const prevById = new Map<string, FamilyGame>();
+  for (const g of prevList) prevById.set(g.id, g);
+  return incomingList.map((inc) => {
+    const prev = prevById.get(inc.id);
+    return prev ? mergeFreshGame(prev, inc) : inc;
+  });
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit | undefined,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export default function FamilyApp({
   initialState,
   onSignedOut,
@@ -329,7 +387,7 @@ export default function FamilyApp({
         pendingGameMutationsRef.current === 0 &&
         gameMutationSeqRef.current === gameSeqAtStart
       ) {
-        setGames(json.games);
+        setGames((prev) => mergeFreshGames(prev, json.games!));
       }
       if (
         Array.isArray(json.notifications) &&
@@ -371,7 +429,11 @@ export default function FamilyApp({
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const gameSeqAtStart = gameMutationSeqRef.current;
     try {
-      const res = await fetch("/api/games", { cache: "no-store" });
+      const res = await fetchWithTimeout(
+        "/api/games",
+        { cache: "no-store" },
+        10_000
+      );
       if (res.status === 401) {
         onSignedOutRef.current();
         return;
@@ -387,7 +449,7 @@ export default function FamilyApp({
         pendingGameMutationsRef.current === 0 &&
         gameMutationSeqRef.current === gameSeqAtStart
       ) {
-        setGames(json.games);
+        setGames((prev) => mergeFreshGames(prev, json.games!));
       }
     } catch {
       /* background polling failure is non-fatal */
@@ -399,9 +461,11 @@ export default function FamilyApp({
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       const gameSeqAtStart = gameMutationSeqRef.current;
       try {
-        const res = await fetch(`/api/games/${encodeURIComponent(gameId)}`, {
-          cache: "no-store",
-        });
+        const res = await fetchWithTimeout(
+          `/api/games/${encodeURIComponent(gameId)}`,
+          { cache: "no-store" },
+          10_000
+        );
         if (res.status === 401) {
           onSignedOutRef.current();
           return;
@@ -425,7 +489,9 @@ export default function FamilyApp({
           const fresh = json.game;
           setGames((prev) =>
             prev.some((g) => g.id === fresh.id)
-              ? prev.map((g) => (g.id === fresh.id ? fresh : g))
+              ? prev.map((g) =>
+                  g.id === fresh.id ? mergeFreshGame(g, fresh) : g
+                )
               : [fresh, ...prev]
           );
         }
@@ -1934,11 +2000,15 @@ export default function FamilyApp({
     gameMutationSeqRef.current += 1;
     pendingGameMutationsRef.current += 1;
     try {
-      const res = await fetch(`/api/games/${encodeURIComponent(gameId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "move", move }),
-      });
+      const res = await fetchWithTimeout(
+        `/api/games/${encodeURIComponent(gameId)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "move", move }),
+        },
+        15_000
+      );
       const json = (await res.json()) as {
         game?: FamilyGame;
         error?: string;
@@ -1998,12 +2068,17 @@ export default function FamilyApp({
         }
       }
       return { ok: true };
-    } catch {
+    } catch (err) {
+      const isTimeout = err instanceof DOMException && err.name === "AbortError";
+      const errMsg = isTimeout
+        ? "Shot timed out — syncing table…"
+        : "Network error while saving move.";
       if (!isSimultaneous) {
         setGames(previousGames);
-        fireToast("Network error while saving move.");
+        fireToast(errMsg);
+        void pollSingleGame(gameId);
       }
-      return { ok: false, error: "Network error while saving move." };
+      return { ok: false, error: errMsg };
     } finally {
       pendingGameMutationsRef.current = Math.max(
         0,

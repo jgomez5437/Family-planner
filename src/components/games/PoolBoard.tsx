@@ -7,6 +7,7 @@ import {
   Flag,
   Play,
   RotateCcw,
+  SkipForward,
   Trophy,
   Volume2,
   VolumeX,
@@ -1137,11 +1138,22 @@ function TinyBallDot({
   );
 }
 
+interface QueuedShot {
+  preBalls: PoolBall[];
+  preGroups: Record<MemberId, BallGroup | null>;
+  move: PoolMove;
+  by: MemberId;
+  summary: string;
+  seq: number;
+  isReplay: boolean;
+}
+
 export function PoolBoard({
   game,
   currentUser,
   submitting,
   onMakeMove,
+  onSyncNow,
   onRespondInvite,
   onForfeit,
   onRematch,
@@ -1150,7 +1162,10 @@ export function PoolBoard({
   game: FamilyGame;
   currentUser: MemberId;
   submitting: boolean;
-  onMakeMove: (move: PoolMove) => void;
+  onMakeMove: (
+    move: PoolMove
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onSyncNow?: () => void;
   onRespondInvite: (decision: "accept" | "decline" | "cancel") => void;
   onForfeit: () => void;
   onRematch: () => void;
@@ -1244,6 +1259,7 @@ export function PoolBoard({
     y: number;
   } | null>(null);
   const [isAnimating, setIsAnimating] = useState<boolean>(false);
+  const [animRunId, setAnimRunId] = useState<number>(0);
   const [confirmForfeit, setConfirmForfeit] = useState<boolean>(false);
   const [shotToast, setShotToast] = useState<string | null>(null);
   const [muted, setMuted] = useState<boolean>(false);
@@ -1275,16 +1291,28 @@ export function PoolBoard({
     angle: number;
     power: number;
     cueStart: { x: number; y: number };
+    preGroups: Record<MemberId, BallGroup | null>;
+    by: MemberId;
+    summary: string;
+    seq: number;
+    isReplay: boolean;
   } | null>(null);
   const animRafRef = useRef<number | null>(null);
+  const isAnimatingRef = useRef<boolean>(false);
+  isAnimatingRef.current = isAnimating;
+  const pendingShotsRef = useRef<QueuedShot[]>([]);
+  const suppressNextToastRef = useRef<boolean>(false);
+  const latestGroupsRef = useRef<Record<MemberId, BallGroup | null>>(state.groups);
+  latestGroupsRef.current = state.groups;
   const lastAnimatedSeqRef = useRef<number>(state.lastShot?.seq ?? 0);
   const shotToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const dragStateRef = useRef<
     | { mode: "none" }
-    | { mode: "place_cue" }
+    | { mode: "place_cue"; pointerId: number }
     | {
         mode: "aim";
+        pointerId: number;
         startAimAngle: number;
         startPtrAngle: number;
         startSx: number;
@@ -1293,6 +1321,7 @@ export function PoolBoard({
       }
     | {
         mode: "pull_stick";
+        pointerId: number;
         startSx: number;
         startSy: number;
         backDirX: number;
@@ -1301,13 +1330,55 @@ export function PoolBoard({
       }
   >({ mode: "none" });
 
-  const canShootNow =
+  // Keep latest sync callback in a ref so parent re-renders never reset the 2.5s timer
+  const onSyncNowRef = useRef(onSyncNow);
+  onSyncNowRef.current = onSyncNow;
+  const hasSync = Boolean(onSyncNow);
+
+  // Sync immediately once on mount for active/pending remote matches
+  useEffect(() => {
+    if (game.mode === "remote" && (isActive || game.status === "pending")) {
+      onSyncNowRef.current?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game.id]);
+
+  // Fast 2.5s single-game poll while waiting for a remote opponent turn or invite acceptance
+  const waitingForRemoteOpponent =
+    game.mode === "remote" &&
+    hasSync &&
+    !isAnimating &&
+    (game.status === "pending" ||
+      (isActive && game.currentTurnId !== currentUser));
+
+  useEffect(() => {
+    if (!waitingForRemoteOpponent || !hasSync) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        onSyncNowRef.current?.();
+      }
+    }, 2500);
+    return () => window.clearInterval(id);
+  }, [waitingForRemoteOpponent, hasSync]);
+
+  const canInteractNow =
     isActive &&
-    !submitting &&
+    isParticipant &&
     !isAnimating &&
     (isPassAndPlay || game.currentTurnId === currentUser);
 
-  const canPlaceCue = canShootNow && state.ballInHand;
+  const canFireNow = canInteractNow && !submitting;
+  const canPlaceCue = canInteractNow && state.ballInHand;
+
+  // Cancel any in-flight drag immediately if turn/match state disables interaction
+  useEffect(() => {
+    if (!canInteractNow && dragStateRef.current.mode !== "none") {
+      dragStateRef.current = { mode: "none" };
+      setIsPullingStick(false);
+      setPullPower(0);
+      setHoverZone("cloth");
+    }
+  }, [canInteractNow]);
 
   useEffect(() => {
     setDraftCuePos(null);
@@ -1316,18 +1387,23 @@ export function PoolBoard({
   // Show brief shot summary toast right when animation finishes
   const prevAnimatingRef = useRef<boolean>(false);
   useEffect(() => {
-    if (prevAnimatingRef.current && !isAnimating && state.lastShot && !isCompleted) {
-      setShotToast(
-        `${memberById(state.lastShot.by).name}: ${state.lastShot.summary}`
-      );
-      if (shotToastTimerRef.current) clearTimeout(shotToastTimerRef.current);
-      shotToastTimerRef.current = setTimeout(() => setShotToast(null), 3200);
+    if (prevAnimatingRef.current && !isAnimating) {
+      if (suppressNextToastRef.current) {
+        suppressNextToastRef.current = false;
+      } else if (state.lastShot && !isCompleted) {
+        setShotToast(
+          `${memberById(state.lastShot.by).name}: ${state.lastShot.summary}`
+        );
+        if (shotToastTimerRef.current) clearTimeout(shotToastTimerRef.current);
+        shotToastTimerRef.current = setTimeout(() => setShotToast(null), 3200);
+      }
     }
     prevAnimatingRef.current = isAnimating;
   }, [isAnimating, state.lastShot, isCompleted, memberById]);
 
   useEffect(() => {
     return () => {
+      pendingShotsRef.current = [];
       if (shotToastTimerRef.current) clearTimeout(shotToastTimerRef.current);
       if (animRafRef.current !== null) {
         window.cancelAnimationFrame(animRafRef.current);
@@ -1374,56 +1450,101 @@ export function PoolBoard({
     setAimAngle(Math.atan2(nearest.y - cue.y, nearest.x - cue.x));
   }, [game.id, state.shotCount, game.currentTurnId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const startShotAnimation = useCallback(
-    (preBalls: PoolBall[], move: PoolMove) => {
+  const startShotAnimation = useCallback((shot: QueuedShot) => {
+    if (animRafRef.current !== null) {
+      window.cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
+    const adjustedPre = shot.preBalls.map((b) =>
+      b.id === 0 && shot.move.cueBallPos
+        ? {
+            ...b,
+            x: shot.move.cueBallPos.x,
+            y: shot.move.cueBallPos.y,
+            pocketed: false,
+          }
+        : { ...b }
+    );
+    const cue = adjustedPre.find((b) => b.id === 0) || {
+      id: 0,
+      x: 225,
+      y: 250,
+      pocketed: false,
+    };
+    const sim = simulatePoolShot(adjustedPre, shot.move.angle, shot.move.power, {
+      recordFrames: true,
+    });
+    if (sim.frames.length === 0) {
+      animShotMetaRef.current = null;
+      setIsAnimating(false);
+      return;
+    }
+    animFramesRef.current = sim.frames;
+    animSoundEventsRef.current = sim.soundEvents;
+    animNextSoundIdxRef.current = 0;
+    animStrikeStartRef.current = 0;
+    animShotMetaRef.current = {
+      angle: shot.move.angle,
+      power: shot.move.power,
+      cueStart: { x: cue.x, y: cue.y },
+      preGroups: { ...shot.preGroups },
+      by: shot.by,
+      summary: shot.summary,
+      seq: shot.seq,
+      isReplay: shot.isReplay,
+    };
+    setShotToast(null);
+    setIsAnimating(true);
+    setAnimRunId((n) => n + 1);
+  }, []);
+
+  const skipAnimation = useCallback(() => {
+    if (animRafRef.current !== null) {
+      window.cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
+    pendingShotsRef.current = [];
+    setIsAnimating(false);
+  }, []);
+
+  // Auto-animate incoming remote opponent shots & cleanly unwind optimistic rollbacks
+  useEffect(() => {
+    const seq = state.lastShot?.seq ?? 0;
+    if (seq < lastAnimatedSeqRef.current) {
       if (animRafRef.current !== null) {
         window.cancelAnimationFrame(animRafRef.current);
         animRafRef.current = null;
       }
-      const adjustedPre = preBalls.map((b) =>
-        b.id === 0 && move.cueBallPos
-          ? {
-              ...b,
-              x: move.cueBallPos.x,
-              y: move.cueBallPos.y,
-              pocketed: false,
-            }
-          : { ...b }
-      );
-      const cue = adjustedPre.find((b) => b.id === 0) || {
-        id: 0,
-        x: 225,
-        y: 250,
-        pocketed: false,
-      };
-      const sim = simulatePoolShot(adjustedPre, move.angle, move.power, {
-        recordFrames: true,
-      });
-      animFramesRef.current = sim.frames;
-      animSoundEventsRef.current = sim.soundEvents;
-      animNextSoundIdxRef.current = 0;
-      animStrikeStartRef.current = performance.now();
-      animShotMetaRef.current = {
-        angle: move.angle,
-        power: move.power,
-        cueStart: { x: cue.x, y: cue.y },
-      };
-      setShotToast(null);
-      setIsAnimating(true);
-    },
-    []
-  );
-
-  // Auto-animate incoming remote opponent shots
-  useEffect(() => {
-    const seq = state.lastShot?.seq ?? 0;
-    if (seq < lastAnimatedSeqRef.current) {
+      pendingShotsRef.current = [];
+      suppressNextToastRef.current = true;
+      animShotMetaRef.current = null;
+      setIsAnimating(false);
       lastAnimatedSeqRef.current = seq;
       return;
     }
     if (seq > lastAnimatedSeqRef.current && state.lastShot) {
       lastAnimatedSeqRef.current = seq;
-      startShotAnimation(state.lastShot.preBalls, state.lastShot.move);
+      const queued: QueuedShot = {
+        preBalls: state.lastShot.preBalls,
+        preGroups: state.lastShot.preGroups ?? latestGroupsRef.current,
+        move: state.lastShot.move,
+        by: state.lastShot.by,
+        summary: state.lastShot.summary,
+        seq: state.lastShot.seq,
+        isReplay: false,
+      };
+      if (isAnimatingRef.current) {
+        if (animShotMetaRef.current?.isReplay) {
+          startShotAnimation(queued);
+        } else {
+          if (pendingShotsRef.current.length >= 2) {
+            pendingShotsRef.current.shift();
+          }
+          pendingShotsRef.current.push(queued);
+        }
+      } else {
+        startShotAnimation(queued);
+      }
     }
   }, [game.id, state.lastShot, startShotAnimation]);
 
@@ -1488,7 +1609,7 @@ export function PoolBoard({
       ctx.restore();
     }
 
-    if (canShootNow && cue && !cue.pocketed) {
+    if (canInteractNow && cue && !cue.pocketed) {
       const preview = computeAimPreview(cue, aimAngle, effectiveBalls);
       const startL = tableToLocal(preview.startX, preview.startY, vp.vertical);
       const endL = tableToLocal(preview.endX, preview.endY, vp.vertical);
@@ -1590,7 +1711,7 @@ export function PoolBoard({
         pullPower * 125,
         pullPower,
         isPullingStick,
-        true,
+        canFireNow,
         availStickUnits
       );
     }
@@ -1602,7 +1723,8 @@ export function PoolBoard({
     aimAngle,
     pullPower,
     isPullingStick,
-    canShootNow,
+    canInteractNow,
+    canFireNow,
     canPlaceCue,
     state.isBreakShot,
     isAnimating,
@@ -1629,7 +1751,10 @@ export function PoolBoard({
     const FRAME_MS = 1000 / 60;
 
     const tick = (now: number) => {
-      const elapsed = now - animStrikeStartRef.current;
+      if (animStrikeStartRef.current === 0) {
+        animStrikeStartRef.current = now;
+      }
+      const elapsed = Math.max(0, now - animStrikeStartRef.current);
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -1646,7 +1771,7 @@ export function PoolBoard({
         for (const b of frames[0]) {
           drawBall3D(ctx, b, vp.vertical);
         }
-        const t = Math.min(1, elapsed / STRIKE_MS);
+        const t = Math.max(0, Math.min(1, elapsed / STRIKE_MS));
         const eased = 1 - (1 - t) * (1 - t);
         const pullback = meta.power * 125 * (1 - eased) - eased * 6;
         const cueL = tableToLocal(
@@ -1747,13 +1872,18 @@ export function PoolBoard({
 
       if (frameFloat >= maxIdx) {
         while (animNextSoundIdxRef.current < events.length) {
-          const ev = events[animNextSoundIdxRef.current];
+          const ev = animSoundEventsRef.current[animNextSoundIdxRef.current];
           if (maxIdx - ev.frame <= 3) {
             playPoolSound(ev.kind, ev.intensity, mutedRef.current);
           }
           animNextSoundIdxRef.current += 1;
         }
         animRafRef.current = null;
+        const nextShot = pendingShotsRef.current.shift();
+        if (nextShot) {
+          startShotAnimation(nextShot);
+          return;
+        }
         setIsAnimating(false);
         return;
       }
@@ -1768,23 +1898,52 @@ export function PoolBoard({
         animRafRef.current = null;
       }
     };
-  }, [isAnimating, vp]);
+  }, [isAnimating, animRunId, vp, startShotAnimation]);
 
   // Fire shot with chosen pullback power
   function fireShot(power: number) {
-    if (!canShootNow || power < 0.04) return;
+    if (!canFireNow || power < 0.04) return;
     const cue = effectiveBalls.find((b) => b.id === 0);
     if (!cue || cue.pocketed) return;
 
     const move: PoolMove = {
       angle: Math.round(aimAngle * 10000) / 10000,
       power: Math.round(Math.min(1, power) * 1000) / 1000,
-      cueBallPos: state.ballInHand ? { x: cue.x, y: cue.y } : null,
+      cueBallPos:
+        state.ballInHand && draftCuePos
+          ? { x: draftCuePos.x, y: draftCuePos.y }
+          : null,
     };
 
-    lastAnimatedSeqRef.current = (state.shotCount || 0) + 1;
-    startShotAnimation(effectiveBalls, move);
-    onMakeMove(move);
+    const prevSeq = state.lastShot?.seq ?? 0;
+    const expectedSeq = (state.shotCount || 0) + 1;
+    lastAnimatedSeqRef.current = expectedSeq;
+    startShotAnimation({
+      preBalls: effectiveBalls,
+      preGroups: { ...state.groups },
+      move,
+      by: game.currentTurnId || currentUser,
+      summary: "",
+      seq: expectedSeq,
+      isReplay: false,
+    });
+    void Promise.resolve(onMakeMove(move)).then((res) => {
+      if (
+        res &&
+        res.ok === false &&
+        lastAnimatedSeqRef.current === expectedSeq
+      ) {
+        if (animRafRef.current !== null) {
+          window.cancelAnimationFrame(animRafRef.current);
+          animRafRef.current = null;
+        }
+        pendingShotsRef.current = [];
+        suppressNextToastRef.current = true;
+        animShotMetaRef.current = null;
+        lastAnimatedSeqRef.current = prevSeq;
+        setIsAnimating(false);
+      }
+    });
   }
 
   function pointerToStage(e: React.PointerEvent<HTMLCanvasElement>) {
@@ -1794,23 +1953,28 @@ export function PoolBoard({
 
   function handlePointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
     if (!mutedRef.current) primePoolAudio();
-    if (!canShootNow) return;
+    if (!canInteractNow) return;
+    if (dragStateRef.current.mode !== "none") return;
     const cue = effectiveBalls.find((b) => b.id === 0);
     if (!cue || cue.pocketed) return;
 
     const { sx, sy } = pointerToStage(e);
     const { tx, ty } = stageToTable(sx, sy, vp);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore pointer capture errors on synthetic/cancelled pointers */
+    }
 
     const distToCue = Math.hypot(tx - cue.x, ty - cue.y);
 
     // 1. Ball-in-Hand cue placement
     if (canPlaceCue && distToCue <= BALL_RADIUS * 2.1) {
-      dragStateRef.current = { mode: "place_cue" };
+      dragStateRef.current = { mode: "place_cue", pointerId: e.pointerId };
       return;
     }
 
-    // 2. Grab cue stick shaft to pull back for shot power
+    // 2. Grab cue stick shaft to pull back for shot power (blocked only while save is in flight)
     const backX = -Math.cos(aimAngle);
     const backY = -Math.sin(aimAngle);
     const perpX = -backY;
@@ -1822,6 +1986,7 @@ export function PoolBoard({
 
     const stickPerpTol = Math.max(54, 28 / vp.scale);
     if (
+      canFireNow &&
       along >= BALL_RADIUS * 0.45 &&
       along <= STICK_LENGTH + 90 &&
       perp <= stickPerpTol
@@ -1843,13 +2008,15 @@ export function PoolBoard({
         vp.stageW - 6,
         vp.stageH - 6
       );
-      const maxPullPx = Math.max(
-        28,
-        Math.min(idealPullPx, edgeRoomPx * 0.94)
-      );
+      const availableRoom = Math.max(0, edgeRoomPx * 0.92);
+      const maxPullPx =
+        availableRoom >= 28
+          ? Math.min(idealPullPx, availableRoom)
+          : Math.max(12, availableRoom);
 
       dragStateRef.current = {
         mode: "pull_stick",
+        pointerId: e.pointerId,
         startSx: sx,
         startSy: sy,
         backDirX,
@@ -1864,6 +2031,7 @@ export function PoolBoard({
     // 3. Aim rotation on table cloth
     dragStateRef.current = {
       mode: "aim",
+      pointerId: e.pointerId,
       startAimAngle: aimAngle,
       startPtrAngle: Math.atan2(ty - cue.y, tx - cue.x),
       startSx: sx,
@@ -1874,7 +2042,8 @@ export function PoolBoard({
 
   function handlePointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
     const drag = dragStateRef.current;
-    if (!canShootNow) return;
+    if (!canInteractNow) return;
+    if (drag.mode !== "none" && e.pointerId !== drag.pointerId) return;
 
     const { sx, sy } = pointerToStage(e);
 
@@ -1895,6 +2064,7 @@ export function PoolBoard({
             const perp = Math.abs(vx * -backY + vy * backX);
             const stickPerpTol = Math.max(54, 28 / vp.scale);
             const onStick =
+              canFireNow &&
               along >= BALL_RADIUS * 0.45 &&
               along <= STICK_LENGTH + 90 &&
               perp <= stickPerpTol;
@@ -1935,9 +2105,23 @@ export function PoolBoard({
           y: Math.round(clampedY * 100) / 100,
         });
       } else {
-        setDraftCuePos(
-          findFreeSpot(clampedX, clampedY, state.balls, 0, state.isBreakShot)
+        const spot = findFreeSpot(
+          clampedX,
+          clampedY,
+          state.balls,
+          0,
+          state.isBreakShot
         );
+        if (
+          isCueBallPlacementValid(
+            spot.x,
+            spot.y,
+            state.balls,
+            state.isBreakShot
+          )
+        ) {
+          setDraftCuePos(spot);
+        }
       }
       return;
     }
@@ -1958,6 +2142,12 @@ export function PoolBoard({
 
   function handlePointerUp(e: React.PointerEvent<HTMLCanvasElement>) {
     const drag = dragStateRef.current;
+    if (drag.mode !== "none" && e.pointerId !== drag.pointerId) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore if capture was already released */
+    }
     dragStateRef.current = { mode: "none" };
 
     if (drag.mode === "pull_stick") {
@@ -1974,7 +2164,7 @@ export function PoolBoard({
       return;
     }
 
-    if (drag.mode === "aim" && !drag.moved && canShootNow) {
+    if (drag.mode === "aim" && !drag.moved && canInteractNow) {
       const cue = effectiveBalls.find((b) => b.id === 0);
       if (!cue || cue.pocketed) return;
       const { sx, sy } = pointerToStage(e);
@@ -1985,7 +2175,14 @@ export function PoolBoard({
     }
   }
 
-  function handlePointerCancel() {
+  function handlePointerCancel(e: React.PointerEvent<HTMLCanvasElement>) {
+    const drag = dragStateRef.current;
+    if (drag.mode !== "none" && e.pointerId !== drag.pointerId) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore if capture was already released */
+    }
     dragStateRef.current = { mode: "none" };
     setIsPullingStick(false);
     setPullPower(0);
@@ -1996,6 +2193,10 @@ export function PoolBoard({
     isAnimating && animFramesRef.current[0]
       ? animFramesRef.current[0]
       : state.balls;
+  const hudGroups =
+    isAnimating && animShotMetaRef.current
+      ? animShotMetaRef.current.preGroups
+      : state.groups;
   const activeTurnMember = game.currentTurnId
     ? memberById(game.currentTurnId)
     : null;
@@ -2018,13 +2219,19 @@ export function PoolBoard({
     centerPillColor = "#7FD9A8";
   } else if (isActive && activeTurnMember) {
     const isMyShot = isPassAndPlay || game.currentTurnId === currentUser;
-    if (isMyShot) {
+    if (isMyShot && submitting) {
+      centerPillText = "Saving…";
+      centerPillBg = "rgba(230, 184, 79, 0.22)";
+      centerPillColor = "#FDE08A";
+    } else if (isMyShot) {
       if (state.isBreakShot) {
         centerPillText = isPassAndPlay
           ? `${activeTurnMember.name} · Break`
           : "Break!";
       } else if (state.ballInHand) {
-        centerPillText = "Ball in Hand";
+        centerPillText = isPassAndPlay
+          ? `${activeTurnMember.name} · Ball in Hand`
+          : "Ball in Hand";
         centerPillBg = "rgba(230, 184, 79, 0.26)";
         centerPillColor = "#FDE08A";
       } else {
@@ -2077,7 +2284,7 @@ export function PoolBoard({
     alignRight: boolean,
     stacked: boolean
   ) => {
-    const group: BallGroup | null = state.groups[player.id] ?? null;
+    const group: BallGroup | null = hudGroups[player.id] ?? null;
     const isTurn = !isAnimating && isActive && game.currentTurnId === player.id;
     const groupIds =
       group === "solids"
@@ -2249,10 +2456,15 @@ export function PoolBoard({
           onClick={() => {
             if (!mutedRef.current) primePoolAudio();
             if (state.lastShot) {
-              startShotAnimation(
-                state.lastShot.preBalls,
-                state.lastShot.move
-              );
+              startShotAnimation({
+                preBalls: state.lastShot.preBalls,
+                preGroups: state.lastShot.preGroups ?? state.groups,
+                move: state.lastShot.move,
+                by: state.lastShot.by,
+                summary: state.lastShot.summary,
+                seq: state.lastShot.seq,
+                isReplay: true,
+              });
             }
           }}
           aria-label="Replay last shot"
@@ -2425,7 +2637,7 @@ export function PoolBoard({
             userSelect: "none",
             cursor: isPullingStick
               ? "grabbing"
-              : canShootNow
+              : canInteractNow
                 ? hoverZone === "stick"
                   ? "grab"
                   : hoverZone === "cue"
@@ -2517,8 +2729,43 @@ export function PoolBoard({
           </div>
         )}
 
+        {/* Floating Skip Animation Pill */}
+        {isAnimating && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              skipAnimation();
+            }}
+            aria-label="Skip shot animation"
+            style={{
+              position: "absolute",
+              bottom: "calc(10px + env(safe-area-inset-bottom))",
+              left: "50%",
+              transform: "translateX(-50%)",
+              background: "rgba(18, 15, 12, 0.88)",
+              backdropFilter: "blur(8px)",
+              border: "1px solid rgba(255, 232, 200, 0.24)",
+              color: "#F4EFE7",
+              borderRadius: 999,
+              padding: "6px 14px",
+              fontSize: 12,
+              fontWeight: 700,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              cursor: "pointer",
+              zIndex: 15,
+              boxShadow: "0 6px 18px rgba(0,0,0,0.45)",
+            }}
+          >
+            <SkipForward size={13} /> Skip
+          </button>
+        )}
+
         {/* Subtle Turn Control Hint */}
-        {canShootNow && !isPullingStick && !shotToast && (
+        {canInteractNow && !isPullingStick && !shotToast && (
           <div
             style={{
               position: "absolute",
@@ -2527,7 +2774,7 @@ export function PoolBoard({
               transform: "translateX(-50%)",
               background: "rgba(18, 15, 12, 0.72)",
               border: "1px solid rgba(255, 255, 255, 0.12)",
-              color: "rgba(244, 239, 231, 0.86)",
+              color: submitting ? "#FDE08A" : "rgba(244, 239, 231, 0.86)",
               borderRadius: 999,
               padding: "5px 12px",
               fontSize: 11,
@@ -2537,9 +2784,11 @@ export function PoolBoard({
               zIndex: 11,
             }}
           >
-            {canPlaceCue
-              ? "Drag cue ball · Aim cloth · Pull stick back to shoot"
-              : "Drag cloth to aim · Pull stick back to shoot"}
+            {submitting
+              ? "Saving previous shot — aim ready!"
+              : canPlaceCue
+                ? "Drag cue ball · Aim cloth · Pull stick back to shoot"
+                : "Drag cloth to aim · Pull stick back to shoot"}
           </div>
         )}
 
@@ -2878,10 +3127,15 @@ export function PoolBoard({
                       onClick={() => {
                         if (!mutedRef.current) primePoolAudio();
                         if (state.lastShot) {
-                          startShotAnimation(
-                            state.lastShot.preBalls,
-                            state.lastShot.move
-                          );
+                          startShotAnimation({
+                            preBalls: state.lastShot.preBalls,
+                            preGroups: state.lastShot.preGroups ?? state.groups,
+                            move: state.lastShot.move,
+                            by: state.lastShot.by,
+                            summary: state.lastShot.summary,
+                            seq: state.lastShot.seq,
+                            isReplay: true,
+                          });
                         }
                       }}
                       style={{

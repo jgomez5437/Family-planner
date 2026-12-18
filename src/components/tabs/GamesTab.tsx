@@ -238,7 +238,8 @@ export function GamesTab({
           game={selectedGame}
           currentUser={currentUser}
           submitting={busyGameId === selectedGame.id}
-          onMakeMove={(move) => void handleMove(selectedGame.id, move)}
+          onMakeMove={(move) => handleMove(selectedGame.id, move)}
+          onSyncNow={onSyncGame ? () => onSyncGame(selectedGame.id) : undefined}
           onRespondInvite={(decision) =>
             void handleInviteAction(selectedGame.id, decision)
           }
