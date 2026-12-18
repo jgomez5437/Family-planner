@@ -8,6 +8,7 @@ import { ticTacToeGame } from "./ticTacToe";
 import { poolGame } from "./pool";
 import { dotsAndBoxesGame } from "./dotsAndBoxes";
 import { sudokuGame } from "./sudoku";
+import { shuffleboardGame } from "./shuffleboard";
 import type { GameDefinition } from "./types";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -16,6 +17,7 @@ export const GAME_DEFINITIONS: GameDefinition<any, any>[] = [
   poolGame,
   dotsAndBoxesGame,
   sudokuGame,
+  shuffleboardGame,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -24,6 +26,7 @@ export const GAME_DEFINITION_BY_ID: Record<GameTypeId, GameDefinition<any, any>>
   pool: poolGame,
   dots_and_boxes: dotsAndBoxesGame,
   sudoku: sudokuGame,
+  shuffleboard: shuffleboardGame,
 };
 
 export function getGameDefinition(

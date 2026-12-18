@@ -1973,7 +1973,7 @@ export default function FamilyApp({
               currentUser
             );
           }
-          if (saved.gameType !== "pool") {
+          if (saved.gameType !== "pool" && saved.gameType !== "shuffleboard") {
             fireToast("It's a draw! 🤝");
           }
         } else if (saved.winnerId) {
@@ -1988,7 +1988,7 @@ export default function FamilyApp({
               saved.winnerId
             );
           }
-          if (saved.gameType !== "pool") {
+          if (saved.gameType !== "pool" && saved.gameType !== "shuffleboard") {
             const winnerName =
               saved.mode === "remote" && saved.winnerId === currentUser
                 ? "You"
@@ -2333,7 +2333,9 @@ export default function FamilyApp({
               games.some(
                 (g) =>
                   g.id === selectedGameId &&
-                  (g.gameType === "pool" || g.gameType === "sudoku")
+                  (g.gameType === "pool" ||
+                    g.gameType === "sudoku" ||
+                    g.gameType === "shuffleboard")
               )
                 ? undefined
                 : "fade-up"
