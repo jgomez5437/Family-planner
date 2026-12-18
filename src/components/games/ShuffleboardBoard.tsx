@@ -55,8 +55,10 @@ import {
   createInitialShuffleboardState,
   isShuffleboardState,
   PUCKS_PER_PLAYER_PER_ROUND,
+  type ShuffleboardLastShot,
   type ShuffleboardMove,
   type ShuffleboardRoundEnd,
+  type ShuffleboardState,
 } from "@/lib/games/shuffleboard";
 import { useMembers } from "@/components/MembersContext";
 import { AvatarDot } from "@/components/ui/Primitives";
@@ -1057,6 +1059,50 @@ interface PointerSample {
 
 const SPIN_STEPS = [-1, -0.5, 0, 0.5, 1] as const;
 
+function buildPreShotMeta(
+  shot: ShuffleboardLastShot,
+  state: ShuffleboardState,
+  p1Id: MemberId,
+  p2Id: MemberId
+) {
+  const preRemaining: Record<MemberId, number> = { ...state.pucksRemaining };
+  if (!shot.roundEnd) {
+    preRemaining[shot.by] = Math.min(
+      PUCKS_PER_PLAYER_PER_ROUND,
+      (preRemaining[shot.by] ?? 0) + 1
+    );
+  } else {
+    preRemaining[shot.by] = 1;
+    const other = shot.by === p1Id ? p2Id : p1Id;
+    preRemaining[other] = 0;
+  }
+
+  const preScores: Record<MemberId, number> = shot.roundEnd
+    ? {
+        [p1Id]:
+          shot.roundEnd.scorerId === p1Id
+            ? shot.roundEnd.scoresAfter[p1Id] - shot.roundEnd.pointsAwarded
+            : shot.roundEnd.scoresAfter[p1Id],
+        [p2Id]:
+          shot.roundEnd.scorerId === p2Id
+            ? shot.roundEnd.scoresAfter[p2Id] - shot.roundEnd.pointsAwarded
+            : shot.roundEnd.scoresAfter[p2Id],
+      }
+    : { ...state.scores };
+
+  return {
+    seq: shot.seq,
+    preScores,
+    preRemaining,
+    preRound: shot.roundEnd ? shot.roundEnd.roundNumber : state.round,
+    preHammerId: shot.roundEnd ? shot.by : state.hammerId,
+    roundEnd: shot.roundEnd ?? null,
+    summary: shot.summary,
+    by: shot.by,
+    foulCount: shot.foulPuckIds.length,
+  };
+}
+
 export function ShuffleboardBoard({
   game,
   currentUser,
@@ -1257,23 +1303,28 @@ export function ShuffleboardBoard({
     };
   }, []);
 
+  // Keep latest sync callback in a ref so parent re-renders never reset the 2.5s timer
+  const onSyncNowRef = useRef(onSyncNow);
+  onSyncNowRef.current = onSyncNow;
+  const hasSync = Boolean(onSyncNow);
+
   // Fast 2.5s opponent-turn polling for live cross-device play
   const waitingForRemoteOpponent =
     game.mode === "remote" &&
     isActive &&
     game.currentTurnId !== currentUser &&
     !isAnimating &&
-    Boolean(onSyncNow);
+    hasSync;
 
   useEffect(() => {
-    if (!waitingForRemoteOpponent || !onSyncNow) return;
+    if (!waitingForRemoteOpponent || !hasSync) return;
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        onSyncNow();
+        onSyncNowRef.current?.();
       }
     }, 2500);
     return () => window.clearInterval(id);
-  }, [waitingForRemoteOpponent, onSyncNow]);
+  }, [waitingForRemoteOpponent, hasSync]);
 
   const activeShooterId = game.currentTurnId || p1Id;
   const activeColor: PuckColor =
@@ -1281,10 +1332,22 @@ export function ShuffleboardBoard({
 
   const canShootNow =
     isActive &&
+    isParticipant &&
     !submitting &&
     !isAnimating &&
     !pendingRoundEnd &&
     (isPassAndPlay || game.currentTurnId === currentUser);
+
+  // Cancel any in-flight drag immediately if turn/match state disables shooting
+  useEffect(() => {
+    if (!canShootNow && dragRef.current.active) {
+      dragRef.current.active = false;
+      setIsDragging(false);
+      setLiveFlickSpeed(0);
+      setLiveFlickVec(null);
+      setDraftY(LAUNCH_DEFAULT_Y);
+    }
+  }, [canShootNow]);
 
   const showToast = useCallback((msg: string, ms = 3200) => {
     setShotToast(msg);
@@ -1332,74 +1395,38 @@ export function ShuffleboardBoard({
     []
   );
 
-  // Auto-animate incoming remote opponent shots
+  // Auto-animate incoming remote opponent shots & cleanly unwind optimistic rollbacks
   useEffect(() => {
     const seq = state.lastShot?.seq ?? 0;
     if (seq < lastAnimatedSeqRef.current) {
+      if (animRafRef.current !== null) {
+        window.cancelAnimationFrame(animRafRef.current);
+        animRafRef.current = null;
+      }
+      stopWaxSlideAudio();
+      setIsAnimating(false);
+      setPendingRoundEnd(null);
       lastAnimatedSeqRef.current = seq;
       return;
     }
     if (seq > lastAnimatedSeqRef.current && state.lastShot) {
       lastAnimatedSeqRef.current = seq;
       const shot = state.lastShot;
-      const preRemaining = { ...state.pucksRemaining };
-      // Reconstruct pre-shot remaining count for spoiler-free HUD
-      if (!shot.roundEnd) {
-        preRemaining[shot.by] = Math.min(
-          PUCKS_PER_PLAYER_PER_ROUND,
-          (preRemaining[shot.by] ?? 0) + 1
-        );
-      } else {
-        preRemaining[shot.by] = 1;
-        const other = shot.by === p1Id ? p2Id : p1Id;
-        preRemaining[other] = 0;
-      }
-
-      const preScores = shot.roundEnd
-        ? {
-            [p1Id]:
-              shot.roundEnd.scorerId === p1Id
-                ? shot.roundEnd.scoresAfter[p1Id] - shot.roundEnd.pointsAwarded
-                : shot.roundEnd.scoresAfter[p1Id],
-            [p2Id]:
-              shot.roundEnd.scorerId === p2Id
-                ? shot.roundEnd.scoresAfter[p2Id] - shot.roundEnd.pointsAwarded
-                : shot.roundEnd.scoresAfter[p2Id],
-          }
-        : { ...state.scores };
-
       startShotAnimation(
         shot.prePucks,
         shot.preGutterPucks,
         { id: shot.puckId, owner: shot.by, color: shot.color },
         shot.move,
-        {
-          seq: shot.seq,
-          preScores,
-          preRemaining,
-          preRound: shot.roundEnd ? shot.roundEnd.roundNumber : state.round,
-          preHammerId: shot.roundEnd ? shot.by : state.hammerId,
-          roundEnd: shot.roundEnd ?? null,
-          summary: shot.summary,
-          by: shot.by,
-          foulCount: shot.foulPuckIds.length,
-        }
+        buildPreShotMeta(shot, state, p1Id, p2Id)
       );
     }
-  }, [
-    state.lastShot,
-    state.pucksRemaining,
-    state.scores,
-    state.round,
-    state.hammerId,
-    p1Id,
-    p2Id,
-    startShotAnimation,
-  ]);
+  }, [state, p1Id, p2Id, startShotAnimation]);
 
-  // Reset draft puck cleanly to center baseline when turn changes
+  // Reset draft puck & spin cleanly to center baseline when turn/round changes
   useEffect(() => {
+    setDraftX(PLANK_WIDTH / 2);
     setDraftY(LAUNCH_DEFAULT_Y);
+    setSpinTrim(0);
     setLiveFlickSpeed(0);
     setLiveFlickVec(null);
   }, [state.shotCount, state.round, pendingRoundEnd]);
@@ -1627,6 +1654,7 @@ export function ShuffleboardBoard({
     liveFlickSpeed,
     mobileLoupeOpen,
     isWide,
+    arenaW,
   ]);
 
   // Sub-Frame Interpolated 60–120Hz Playback Loop + Synced Clack / Gutter / Wax Audio
@@ -2351,30 +2379,7 @@ export function ShuffleboardBoard({
       shot.preGutterPucks,
       { id: shot.puckId, owner: shot.by, color: shot.color },
       shot.move,
-      {
-        seq: shot.seq,
-        preScores: shot.roundEnd
-          ? {
-              [p1Id]:
-                shot.roundEnd.scorerId === p1Id
-                  ? shot.roundEnd.scoresAfter[p1Id] - shot.roundEnd.pointsAwarded
-                  : shot.roundEnd.scoresAfter[p1Id],
-              [p2Id]:
-                shot.roundEnd.scorerId === p2Id
-                  ? shot.roundEnd.scoresAfter[p2Id] - shot.roundEnd.pointsAwarded
-                  : shot.roundEnd.scoresAfter[p2Id],
-            }
-          : { ...state.scores },
-        preRemaining: shot.roundEnd
-          ? { [p1Id]: shot.by === p1Id ? 1 : 0, [p2Id]: shot.by === p2Id ? 1 : 0 }
-          : { ...state.pucksRemaining },
-        preRound: shot.roundEnd ? shot.roundEnd.roundNumber : state.round,
-        preHammerId: shot.roundEnd ? shot.by : state.hammerId,
-        roundEnd: shot.roundEnd ?? null,
-        summary: shot.summary,
-        by: shot.by,
-        foulCount: shot.foulPuckIds.length,
-      }
+      buildPreShotMeta(shot, state, p1Id, p2Id)
     );
   };
 
@@ -2478,7 +2483,10 @@ export function ShuffleboardBoard({
           ? "↷ Full R"
           : "↷ Half R";
 
-  const recentRounds = (state.roundHistory || []).slice(-6).reverse();
+  const recentRounds = (state.roundHistory || [])
+    .filter((r) => !(isAnimating && hudMeta?.roundEnd && r.round >= hudMeta.roundEnd.roundNumber))
+    .slice(-6)
+    .reverse();
 
   return (
     <div
@@ -3001,65 +3009,6 @@ export function ShuffleboardBoard({
                 )
               )}
               %
-            </div>
-          )}
-
-          {/* Bottom Mobile Spin Trim & Control Hint Dock */}
-          {!isWide && canShootNow && (
-            <div
-              style={{
-                position: "absolute",
-                bottom: "calc(8px + env(safe-area-inset-bottom))",
-                left: "50%",
-                transform: "translateX(-50%)",
-                background: "rgba(18, 14, 11, 0.86)",
-                backdropFilter: "blur(8px)",
-                border: "1px solid rgba(255, 232, 200, 0.16)",
-                borderRadius: 999,
-                padding: "4px 6px",
-                display: "flex",
-                alignItems: "center",
-                gap: 4,
-                zIndex: 14,
-                maxWidth: "94%",
-              }}
-            >
-              {([-1, 0, 1] as const).map((val) => {
-                const active = Math.sign(spinTrim) === val;
-                const label = val === -1 ? "↶ L" : val === 0 ? "Straight" : "R ↷";
-                return (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setSpinTrim(val)}
-                    style={{
-                      border: "none",
-                      borderRadius: 999,
-                      padding: "4px 10px",
-                      fontSize: 11,
-                      fontWeight: 700,
-                      background: active
-                        ? "rgba(230, 184, 79, 0.28)"
-                        : "transparent",
-                      color: active ? "#FDE08A" : "rgba(244,239,231,0.72)",
-                      cursor: "pointer",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-              <span
-                style={{
-                  fontSize: 10.5,
-                  color: "rgba(244,239,231,0.48)",
-                  padding: "0 6px 0 4px",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                Slide &amp; flick ↑
-              </span>
             </div>
           )}
 
@@ -3594,14 +3543,18 @@ export function ShuffleboardBoard({
                   style={{
                     fontSize: 10,
                     fontWeight: 700,
-                    color: liveScoring.scorerId
-                      ? "#7FD9A8"
-                      : "rgba(244,239,231,0.45)",
+                    color: isAnimating
+                      ? "rgba(244,239,231,0.5)"
+                      : liveScoring.scorerId
+                        ? "#7FD9A8"
+                        : "rgba(244,239,231,0.45)",
                   }}
                 >
-                  {liveScoring.scorerId && liveScoring.points > 0
-                    ? `${memberById(liveScoring.scorerId).name} +${liveScoring.points}`
-                    : "No score yet"}
+                  {isAnimating
+                    ? "Sliding…"
+                    : liveScoring.scorerId && liveScoring.points > 0
+                      ? `${memberById(liveScoring.scorerId).name} +${liveScoring.points}`
+                      : "No score yet"}
                 </span>
               </div>
               <canvas
@@ -3699,6 +3652,97 @@ export function ShuffleboardBoard({
           </aside>
         )}
       </div>
+
+      {/* Dedicated Non-Overlapping Mobile Bottom Control Bar */}
+      {!isWide && (
+        <div
+          style={{
+            flexShrink: 0,
+            background: "rgba(22, 18, 15, 0.96)",
+            borderTop: "1px solid rgba(255, 232, 200, 0.12)",
+            padding: "7px 12px calc(7px + env(safe-area-inset-bottom))",
+            minHeight: 46,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 6,
+            zIndex: 10,
+          }}
+        >
+          {canShootNow ? (
+            <>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                  background: "rgba(255,255,255,0.05)",
+                  border: "1px solid rgba(255,232,200,0.12)",
+                  borderRadius: 999,
+                  padding: 3,
+                }}
+              >
+                {([-1, 0, 1] as const).map((val) => {
+                  const active = Math.sign(spinTrim) === val;
+                  const label =
+                    val === -1 ? "↶ L" : val === 0 ? "Straight" : "R ↷";
+                  return (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setSpinTrim(val)}
+                      style={{
+                        border: "none",
+                        borderRadius: 999,
+                        padding: "5px 11px",
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        background: active
+                          ? "rgba(230, 184, 79, 0.28)"
+                          : "transparent",
+                        color: active ? "#FDE08A" : "rgba(244,239,231,0.74)",
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <span
+                style={{
+                  fontSize: 11,
+                  color: "rgba(244,239,231,0.52)",
+                  paddingLeft: 4,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Slide &amp; flick ↑
+              </span>
+            </>
+          ) : (
+            <span
+              style={{
+                fontSize: 12,
+                fontWeight: 600,
+                color: "rgba(244,239,231,0.65)",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {isAnimating
+                ? "Sliding…"
+                : pendingRoundEnd
+                  ? "Round complete"
+                  : isCompleted
+                    ? "Match complete"
+                    : activeTurnMember
+                      ? `Waiting for ${activeTurnMember.name}…`
+                      : "Table Shuffleboard"}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

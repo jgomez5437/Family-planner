@@ -649,7 +649,7 @@ export function simulateShuffleboardShot(
       if (p.x < 0 || p.x > PLANK_WIDTH || p.y < 0 || p.y > PLANK_LENGTH) {
         p.falling = true;
         p.fallStep = 0;
-        if (p.id !== newPuck.id) hadKnockoff = true;
+        if (p.owner !== newPuck.owner) hadKnockoff = true;
 
         const exitSpeed = Math.hypot(p.vx, p.vy);
         if (p.y < 0) {

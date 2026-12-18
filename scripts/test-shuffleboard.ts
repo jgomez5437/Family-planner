@@ -350,5 +350,95 @@ console.log("Match lifecycle & validation…");
   }
 }
 
+/* ---------- 7. Audit Regression Tests ---------- */
+console.log("Audit regression tests…");
+{
+  // Own-puck knock-off must NOT set hadKnockoff = true
+  const ownPuck: ShuffleboardPuck = {
+    id: "r1-red-1",
+    owner: A,
+    color: "red",
+    x: 180,
+    y: 90,
+    theta: 0,
+  };
+  const selfKnock = simulateShuffleboardShot(
+    [ownPuck],
+    [],
+    { id: "r1-red-2", owner: A, color: "red" },
+    { launchX: 180, launchY: 900, vx: 0, vy: -880, spin: 0 },
+    { recordFrames: false }
+  );
+  check(
+    selfKnock.fallenPucks.some((g) => g.id === "r1-red-1"),
+    "own puck still knocked into far gutter physically"
+  );
+  check(
+    !selfKnock.hadKnockoff,
+    "knocking off own puck does not set hadKnockoff = true"
+  );
+
+  // Opponent puck knock-off DOES set hadKnockoff = true
+  const oppPuck: ShuffleboardPuck = {
+    id: "r1-blue-1",
+    owner: B,
+    color: "blue",
+    x: 180,
+    y: 90,
+    theta: 0,
+  };
+  const oppKnock = simulateShuffleboardShot(
+    [oppPuck],
+    [],
+    { id: "r1-red-2", owner: A, color: "red" },
+    { launchX: 180, launchY: 900, vx: 0, vy: -880, spin: 0 },
+    { recordFrames: false }
+  );
+  check(oppKnock.hadKnockoff, "knocking off opponent puck sets hadKnockoff = true");
+
+  // 0-0 push round must alternate Hammer (Round 1 hammer=B -> Round 2 firstThrower=B, hammer=A)
+  let pushState = createInitialShuffleboardState(players, { targetScore: 15 });
+  let turn = A;
+  for (let i = 0; i < 8; i++) {
+    const res = shuffleboardGame.validateAndApplyMove({
+      state: pushState,
+      move: { launchX: 180, launchY: 890, vx: 0, vy: -450, spin: 0 }, // all foul -> 0-0
+      playerId: turn,
+      players,
+    });
+    check(res.ok, `push round throw ${i + 1} valid`);
+    if (res.ok) {
+      pushState = res.nextState;
+      if (i < 7) {
+        turn = res.nextTurnId!;
+      } else {
+        check(!res.completed, "0-0 push round does not end match");
+        check(pushState.round === 2, "advances to Round 2 on push");
+        check(pushState.scores[A] === 0 && pushState.scores[B] === 0, "scores stay 0-0 on push");
+        check(res.nextTurnId === B, "previous Hammer holder B throws first after push");
+        check(pushState.hammerId === A, "Hammer alternates to A after push");
+      }
+    }
+  }
+
+  // Exact foul-line parity: resting at y = FOUL_LINE_Y - PUCK_RADIUS is removed as foul
+  const exactFoul = simulateShuffleboardShot(
+    [{ id: "edge", owner: A, color: "red", x: 180, y: FOUL_LINE_Y - PUCK_RADIUS, theta: 0 }],
+    [],
+    { id: "far", owner: B, color: "blue" },
+    { launchX: 90, launchY: 890, vx: 0, vy: -640, spin: 0 },
+    { recordFrames: false }
+  );
+  check(
+    exactFoul.foulPuckIds.includes("edge") &&
+      !exactFoul.finalPucks.some((p) => p.id === "edge"),
+    "puck resting exactly on FOUL_LINE_Y is removed as a foul"
+  );
+  check(
+    classifyPuckZone(FOUL_LINE_Y - PUCK_RADIUS) === "foul",
+    "classifyPuckZone agrees that touching FOUL_LINE_Y is foul"
+  );
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);
