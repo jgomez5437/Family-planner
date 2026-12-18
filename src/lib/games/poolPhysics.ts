@@ -137,21 +137,21 @@ interface JawKnuckle {
 }
 
 const JAW_KNUCKLES: readonly JawKnuckle[] = [
-  // Top rail mouth edges
-  { x: CORNER_MOUTH + 2, y: 0, r: 4 },
-  { x: 500 - SIDE_MOUTH_HALF - 2, y: 0, r: 4 },
-  { x: 500 + SIDE_MOUTH_HALF + 2, y: 0, r: 4 },
-  { x: TABLE_WIDTH - CORNER_MOUTH - 2, y: 0, r: 4 },
+  // Top rail mouth edges (recessed behind nose by r=4 so rails stay flush)
+  { x: CORNER_MOUTH + 2, y: -4, r: 4 },
+  { x: 500 - SIDE_MOUTH_HALF - 2, y: -4, r: 4 },
+  { x: 500 + SIDE_MOUTH_HALF + 2, y: -4, r: 4 },
+  { x: TABLE_WIDTH - CORNER_MOUTH - 2, y: -4, r: 4 },
   // Bottom rail mouth edges
-  { x: CORNER_MOUTH + 2, y: TABLE_HEIGHT, r: 4 },
-  { x: 500 - SIDE_MOUTH_HALF - 2, y: TABLE_HEIGHT, r: 4 },
-  { x: 500 + SIDE_MOUTH_HALF + 2, y: TABLE_HEIGHT, r: 4 },
-  { x: TABLE_WIDTH - CORNER_MOUTH - 2, y: TABLE_HEIGHT, r: 4 },
+  { x: CORNER_MOUTH + 2, y: TABLE_HEIGHT + 4, r: 4 },
+  { x: 500 - SIDE_MOUTH_HALF - 2, y: TABLE_HEIGHT + 4, r: 4 },
+  { x: 500 + SIDE_MOUTH_HALF + 2, y: TABLE_HEIGHT + 4, r: 4 },
+  { x: TABLE_WIDTH - CORNER_MOUTH - 2, y: TABLE_HEIGHT + 4, r: 4 },
   // Left & right rail mouth edges
-  { x: 0, y: CORNER_MOUTH + 2, r: 4 },
-  { x: 0, y: TABLE_HEIGHT - CORNER_MOUTH - 2, r: 4 },
-  { x: TABLE_WIDTH, y: CORNER_MOUTH + 2, r: 4 },
-  { x: TABLE_WIDTH, y: TABLE_HEIGHT - CORNER_MOUTH - 2, r: 4 },
+  { x: -4, y: CORNER_MOUTH + 2, r: 4 },
+  { x: -4, y: TABLE_HEIGHT - CORNER_MOUTH - 2, r: 4 },
+  { x: TABLE_WIDTH + 4, y: CORNER_MOUTH + 2, r: 4 },
+  { x: TABLE_WIDTH + 4, y: TABLE_HEIGHT - CORNER_MOUTH - 2, r: 4 },
 ];
 
 export interface PoolBall {
@@ -353,7 +353,73 @@ export function findFreeSpot(
     }
   }
 
-  return { x: round2(preferredX), y: round2(preferredY) };
+  // Deterministic grid sweep with standard findFreeSpot clearances
+  let bestX: number | null = null;
+  let bestY: number | null = null;
+  let bestDistSq = Infinity;
+  for (let cx = margin; cx <= maxX; cx += 14) {
+    for (let cy = margin; cy <= TABLE_HEIGHT - margin; cy += 14) {
+      if (!isFree(cx, cy)) continue;
+      const dSq = (cx - preferredX) ** 2 + (cy - preferredY) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+  }
+  if (bestX !== null && bestY !== null) {
+    return { x: round2(bestX), y: round2(bestY) };
+  }
+
+  // Relaxed sweep matching isCueBallPlacementValid margins
+  const tightMargin = BALL_RADIUS + 4;
+  const tightMaxX = kitchenOnly ? HEAD_STRING_X : TABLE_WIDTH - tightMargin;
+  const isPlacementFree = (cx: number, cy: number) => {
+    if (
+      cx < tightMargin ||
+      cx > tightMaxX ||
+      cy < tightMargin ||
+      cy > TABLE_HEIGHT - tightMargin
+    ) {
+      return false;
+    }
+    for (const p of POCKETS) {
+      const dx = cx - p.x;
+      const dy = cy - p.y;
+      if (dx * dx + dy * dy < (p.captureRadius + BALL_RADIUS * 0.6) ** 2) {
+        return false;
+      }
+    }
+    for (const b of balls) {
+      if (b.id === ignoreBallId || b.pocketed) continue;
+      const dx = cx - b.x;
+      const dy = cy - b.y;
+      if (dx * dx + dy * dy < minDistSq) return false;
+    }
+    return true;
+  };
+  for (let cx = tightMargin; cx <= tightMaxX; cx += 14) {
+    for (let cy = tightMargin; cy <= TABLE_HEIGHT - tightMargin; cy += 14) {
+      if (!isPlacementFree(cx, cy)) continue;
+      const dSq = (cx - preferredX) ** 2 + (cy - preferredY) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+  }
+  if (bestX !== null && bestY !== null) {
+    return { x: round2(bestX), y: round2(bestY) };
+  }
+
+  return {
+    x: round2(Math.max(tightMargin, Math.min(tightMaxX, preferredX))),
+    y: round2(
+      Math.max(tightMargin, Math.min(TABLE_HEIGHT - tightMargin, preferredY))
+    ),
+  };
 }
 
 export function computeAimPreview(
@@ -392,8 +458,8 @@ export function computeAimPreview(
     if (perpSq >= hitRadiusSq) continue;
     const thc = Math.sqrt(hitRadiusSq - perpSq);
     const t = proj - thc;
-    if (t > 0.5 && t < minT) {
-      minT = t;
+    if (t >= -0.05 && t < minT) {
+      minT = Math.max(0, t);
       targetBall = b;
     }
   }
@@ -453,7 +519,9 @@ const RAIL_TANGENT_DAMP = 0.92;
 const SLIDE_ACCEL = 760; // μ_slide ≈ 0.20 (natural stun & 5/7 v0 roll transition)
 const ROLL_ACCEL = 64; // μ_roll ≈ 0.016 (tournament Simonis cloth glide)
 const SLIP_EPS = 4.0;
-const STOP_SPEED = 1.8;
+const STOP_SPEED = 4.2;
+const LOW_SPEED_SETTLE_THRESHOLD = 22;
+const LOW_SPEED_EXTRA_ACCEL = 110;
 const DROP_SUBSTEPS = 48; // 12 recorded frames (~200ms) smooth pocket-drop animation
 
 interface SimBall {
@@ -494,19 +562,44 @@ export function shotSpeedFromPower(power: number): number {
   return MIN_SHOT_SPEED + SHOT_SPEED_SPAN * Math.pow(clamped, POWER_EXPONENT);
 }
 
-function integrateQuat(q: Quat, rx: number, ry: number, dt: number): Quat {
-  const rotSpeed = Math.hypot(rx, ry);
-  if (rotSpeed < 1e-4) return q;
-  const dAngle = (rotSpeed * dt) / BALL_RADIUS;
+function integrateQuatInPlace(
+  q: Quat,
+  rx: number,
+  ry: number,
+  dt: number
+): void {
+  const rotSpeedSq = rx * rx + ry * ry;
+  if (rotSpeedSq < 1e-8) return;
+  const rotSpeed = Math.sqrt(rotSpeedSq);
+  const half = (rotSpeed * dt) / (2 * BALL_RADIUS);
+  const s = Math.sin(half);
+  const dw = Math.cos(half);
   // ω = (-ry / R, rx / R, 0) -> unit axis = (-ry / rotSpeed, rx / rotSpeed, 0)
-  const ax = -ry / rotSpeed;
-  const ay = rx / rotSpeed;
-  const dq = quatFromAxisAngle(ax, ay, 0, dAngle);
-  return normalizeQuat(multiplyQuat(dq, q));
-}
+  const dx = (-ry / rotSpeed) * s;
+  const dy = (rx / rotSpeed) * s;
 
-function integrateBallQuat(b: SimBall, dt: number) {
-  b.q = integrateQuat(b.q, b.rx, b.ry, dt);
+  const qw = q[0];
+  const qx = q[1];
+  const qy = q[2];
+  const qz = q[3];
+
+  const nw = dw * qw - dx * qx - dy * qy;
+  const nx = dw * qx + dx * qw + dy * qz;
+  const ny = dw * qy - dx * qz + dy * qw;
+  const nz = dw * qz + dx * qy - dy * qx;
+  const len = Math.sqrt(nw * nw + nx * nx + ny * ny + nz * nz);
+  if (len < 1e-8) {
+    q[0] = 1;
+    q[1] = 0;
+    q[2] = 0;
+    q[3] = 0;
+    return;
+  }
+  const inv = 1 / len;
+  q[0] = nw * inv;
+  q[1] = nx * inv;
+  q[2] = ny * inv;
+  q[3] = nz * inv;
 }
 
 export function simulatePoolShot(
@@ -530,14 +623,14 @@ export function simulatePoolShot(
       // Center-ball strike starts with zero top/back spin (pure slide -> transitions to 5/7 v0 roll)
       rx: 0,
       ry: 0,
-      q: startQ,
+      q: [startQ[0], startQ[1], startQ[2], startQ[3]],
       pocketed: b.pocketed,
       dropStep: b.pocketed ? DROP_SUBSTEPS : 0,
       dropStartX: b.x,
       dropStartY: b.y,
       pocketX: b.x,
       pocketY: b.y,
-      dropQ: startQ,
+      dropQ: [startQ[0], startQ[1], startQ[2], startQ[3]],
     };
   });
 
@@ -609,7 +702,7 @@ export function simulatePoolShot(
       if (b.pocketed) {
         if (recordFrames && b.dropStep < DROP_SUBSTEPS) {
           b.dropStep += 1;
-          b.dropQ = integrateQuat(b.dropQ, b.rx, b.ry, DT);
+          integrateQuatInPlace(b.dropQ, b.rx, b.ry, DT);
           anyActive = true;
         }
         continue;
@@ -632,7 +725,7 @@ export function simulatePoolShot(
           b.dropStartY = b.y;
           b.pocketX = p.x;
           b.pocketY = p.y;
-          b.dropQ = b.q;
+          b.dropQ = [b.q[0], b.q[1], b.q[2], b.q[3]];
           b.x = p.x;
           b.y = p.y;
           b.vx = 0;
@@ -672,7 +765,7 @@ export function simulatePoolShot(
         b.dropStartY = b.y;
         b.pocketX = nearest.x;
         b.pocketY = nearest.y;
-        b.dropQ = b.q;
+        b.dropQ = [b.q[0], b.q[1], b.q[2], b.q[3]];
         b.x = nearest.x;
         b.y = nearest.y;
         b.vx = 0;
@@ -809,6 +902,7 @@ export function simulatePoolShot(
     for (let i = 0; i < sim.length; i++) {
       const b = sim[i];
       if (b.pocketed) continue;
+      if (b.vx === 0 && b.vy === 0 && b.rx === 0 && b.ry === 0) continue;
 
       const slipX = b.vx - b.rx;
       const slipY = b.vy - b.ry;
@@ -845,7 +939,12 @@ export function simulatePoolShot(
           b.rx = 0;
           b.ry = 0;
         } else {
-          const nextSpd = Math.max(0, spd - ROLL_ACCEL * DT);
+          const decel =
+            spd < LOW_SPEED_SETTLE_THRESHOLD
+              ? ROLL_ACCEL +
+                LOW_SPEED_EXTRA_ACCEL * (1 - spd / LOW_SPEED_SETTLE_THRESHOLD)
+              : ROLL_ACCEL;
+          const nextSpd = Math.max(0, spd - decel * DT);
           const ratio = nextSpd / spd;
           b.vx *= ratio;
           b.vy *= ratio;
@@ -855,7 +954,7 @@ export function simulatePoolShot(
       }
 
       // Integrate 3D ball orientation from rotational velocity
-      integrateBallQuat(b, DT);
+      integrateQuatInPlace(b.q, b.rx, b.ry, DT);
 
       if (
         Math.hypot(b.vx, b.vy) > STOP_SPEED ||

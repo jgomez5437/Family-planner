@@ -23,6 +23,7 @@ export interface PoolLastShot {
   by: MemberId;
   move: PoolMove;
   preBalls: PoolBall[];
+  preGroups?: Record<MemberId, BallGroup | null>;
   summary: string;
   foul: boolean;
   keptTurn: boolean;
@@ -113,6 +114,12 @@ export const poolGame: GameDefinition<PoolState, PoolMove> = {
       return { ok: false, error: "Shot power must be between 4% and 100%." };
     }
 
+    const normalizedAngle = Math.round(angle * 10000) / 10000;
+    const normalizedPower = Math.round(power * 1000) / 1000;
+    if (normalizedPower < 0.04 || normalizedPower > 1) {
+      return { ok: false, error: "Shot power must be between 4% and 100%." };
+    }
+
     const current = isPoolState(state)
       ? state
       : createInitialPoolState(players);
@@ -122,6 +129,7 @@ export const poolGame: GameDefinition<PoolState, PoolMove> = {
     }
 
     const opponentId = players[0] === playerId ? players[1] : players[0];
+    const preGroups: Record<MemberId, BallGroup | null> = { ...current.groups };
     const preBalls: PoolBall[] = current.balls.map((b) => ({ ...b }));
     const cueBall = preBalls.find((b) => b.id === 0);
     if (!cueBall) {
@@ -129,6 +137,7 @@ export const poolGame: GameDefinition<PoolState, PoolMove> = {
     }
 
     // Apply optional Ball-in-Hand placement if allowed
+    let placedCuePos: { x: number; y: number } | null = null;
     if (cueBallPos && typeof cueBallPos === "object") {
       if (!current.ballInHand) {
         return {
@@ -137,32 +146,54 @@ export const poolGame: GameDefinition<PoolState, PoolMove> = {
         };
       }
       if (
-        !isCueBallPlacementValid(
-          cueBallPos.x,
-          cueBallPos.y,
-          preBalls,
-          current.isBreakShot
-        )
+        typeof cueBallPos.x !== "number" ||
+        !Number.isFinite(cueBallPos.x) ||
+        typeof cueBallPos.y !== "number" ||
+        !Number.isFinite(cueBallPos.y)
       ) {
-        return {
-          ok: false,
-          error: current.isBreakShot
-            ? "On the break, place the cue ball behind the head line."
-            : "Cue ball cannot overlap another ball or pocket.",
-        };
+        return { ok: false, error: "Invalid cue ball coordinates." };
       }
-      cueBall.x = Math.round(cueBallPos.x * 100) / 100;
-      cueBall.y = Math.round(cueBallPos.y * 100) / 100;
-      cueBall.pocketed = false;
+      const sameAsResting =
+        !cueBall.pocketed &&
+        !current.isBreakShot &&
+        Math.hypot(cueBallPos.x - cueBall.x, cueBallPos.y - cueBall.y) <= 0.05;
+      if (!sameAsResting) {
+        if (
+          !isCueBallPlacementValid(
+            cueBallPos.x,
+            cueBallPos.y,
+            preBalls,
+            current.isBreakShot
+          )
+        ) {
+          return {
+            ok: false,
+            error: current.isBreakShot
+              ? "On the break, place the cue ball behind the head line."
+              : "Cue ball cannot overlap another ball or pocket.",
+          };
+        }
+        cueBall.x = Math.round(cueBallPos.x * 100) / 100;
+        cueBall.y = Math.round(cueBallPos.y * 100) / 100;
+        cueBall.pocketed = false;
+        placedCuePos = { x: cueBall.x, y: cueBall.y };
+      }
     } else if (cueBall.pocketed) {
-      const spot = findFreeSpot(HEAD_SPOT.x, HEAD_SPOT.y, preBalls, 0, true);
+      const spot = findFreeSpot(
+        HEAD_SPOT.x,
+        HEAD_SPOT.y,
+        preBalls,
+        0,
+        current.isBreakShot
+      );
       cueBall.x = spot.x;
       cueBall.y = spot.y;
       cueBall.pocketed = false;
+      placedCuePos = { x: cueBall.x, y: cueBall.y };
     }
 
-    // Run deterministic physics simulation (server doesn't need animation frames)
-    const sim = simulatePoolShot(preBalls, angle, power, {
+    // Run deterministic physics simulation using normalized inputs
+    const sim = simulatePoolShot(preBalls, normalizedAngle, normalizedPower, {
       recordFrames: false,
     });
 
@@ -227,9 +258,9 @@ export const poolGame: GameDefinition<PoolState, PoolMove> = {
 
     const nextSeq = (current.shotCount || 0) + 1;
     const normalizedMove: PoolMove = {
-      angle: Math.round(angle * 10000) / 10000,
-      power: Math.round(power * 1000) / 1000,
-      cueBallPos: current.ballInHand ? { x: cueBall.x, y: cueBall.y } : null,
+      angle: normalizedAngle,
+      power: normalizedPower,
+      cueBallPos: placedCuePos,
     };
 
     // 3. Handle 8-ball pocketed
@@ -271,6 +302,7 @@ export const poolGame: GameDefinition<PoolState, PoolMove> = {
               by: playerId,
               move: normalizedMove,
               preBalls,
+              preGroups,
               summary,
               foul: !wonLegally,
               keptTurn: false,
@@ -354,6 +386,7 @@ export const poolGame: GameDefinition<PoolState, PoolMove> = {
           by: playerId,
           move: normalizedMove,
           preBalls,
+          preGroups,
           summary,
           foul,
           keptTurn,

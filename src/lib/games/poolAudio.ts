@@ -33,7 +33,8 @@ function getAudioContext(): { ctx: AudioContext; out: AudioNode } | null {
       return null;
     }
   }
-  if (sharedCtx.state === "suspended") {
+  const state = sharedCtx.state as string;
+  if (state === "suspended" || state === "interrupted") {
     void sharedCtx.resume().catch(() => {});
   }
   return { ctx: sharedCtx, out: sharedOut || sharedCtx.destination };
