@@ -219,7 +219,8 @@ export type GameTypeId =
   | "pool"
   | "dots_and_boxes"
   | "sudoku"
-  | "shuffleboard";
+  | "shuffleboard"
+  | "mini_golf";
 
 export type GameMode = "remote" | "pass_and_play";
 

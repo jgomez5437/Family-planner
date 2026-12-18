@@ -1855,12 +1855,16 @@ export default function FamilyApp({
     gameMutationSeqRef.current += 1;
     pendingGameMutationsRef.current += 1;
     try {
-      const res = await fetch("/api/games", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
-      });
-      const json = (await res.json()) as {
+      const res = await fetchWithTimeout(
+        "/api/games",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        },
+        15_000
+      );
+      const json = (await res.json().catch(() => ({}))) as {
         game?: FamilyGame;
         error?: string;
         serverNow?: string;
@@ -2048,7 +2052,11 @@ export default function FamilyApp({
               currentUser
             );
           }
-          if (saved.gameType !== "pool" && saved.gameType !== "shuffleboard") {
+          if (
+            saved.gameType !== "pool" &&
+            saved.gameType !== "shuffleboard" &&
+            saved.gameType !== "mini_golf"
+          ) {
             fireToast("It's a draw! 🤝");
           }
         } else if (saved.winnerId) {
@@ -2063,7 +2071,11 @@ export default function FamilyApp({
               saved.winnerId
             );
           }
-          if (saved.gameType !== "pool" && saved.gameType !== "shuffleboard") {
+          if (
+            saved.gameType !== "pool" &&
+            saved.gameType !== "shuffleboard" &&
+            saved.gameType !== "mini_golf"
+          ) {
             const winnerName =
               saved.mode === "remote" && saved.winnerId === currentUser
                 ? "You"
@@ -2419,7 +2431,8 @@ export default function FamilyApp({
                   g.id === selectedGameId &&
                   (g.gameType === "pool" ||
                     g.gameType === "sudoku" ||
-                    g.gameType === "shuffleboard")
+                    g.gameType === "shuffleboard" ||
+                    g.gameType === "mini_golf")
               )
                 ? undefined
                 : "fade-up"

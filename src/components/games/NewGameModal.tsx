@@ -22,6 +22,11 @@ import {
   SHUFFLEBOARD_TARGET_OPTIONS,
   type ShuffleboardTargetScore,
 } from "@/lib/games/shuffleboard";
+import {
+  DEFAULT_MINI_GOLF_HOLES,
+  MINI_GOLF_LENGTH_OPTIONS,
+  type MiniGolfCourseLength,
+} from "@/lib/games/miniGolf";
 import { GAME_DEFINITIONS, getGameDefinition } from "@/lib/games/registry";
 import { useMembers } from "@/components/MembersContext";
 import { AvatarDot, FieldLabel, ModalShell } from "@/components/ui/Primitives";
@@ -60,6 +65,8 @@ export function NewGameModal({
   );
   const [shuffleboardTarget, setShuffleboardTarget] =
     useState<ShuffleboardTargetScore>(DEFAULT_SHUFFLEBOARD_TARGET);
+  const [miniGolfHoles, setMiniGolfHoles] =
+    useState<MiniGolfCourseLength>(DEFAULT_MINI_GOLF_HOLES);
   const remoteOnly = Boolean(getGameDefinition(gameType)?.remoteOnly);
 
   const otherMembers = useMemo(
@@ -113,7 +120,9 @@ export function NewGameModal({
               }
             : gameType === "shuffleboard"
               ? { targetScore: shuffleboardTarget }
-              : undefined,
+              : gameType === "mini_golf"
+                ? { totalHoles: miniGolfHoles }
+                : undefined,
     });
     setSubmitting(false);
     if (err) {
@@ -372,6 +381,31 @@ export function NewGameModal({
                   key={opt.score}
                   selected={shuffleboardTarget === opt.score}
                   onClick={() => setShuffleboardTarget(opt.score)}
+                  label={opt.label}
+                  subtitle={opt.subtitle}
+                  center
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Mini Golf Course Length */}
+        {gameType === "mini_golf" && (
+          <div style={{ marginBottom: 16 }}>
+            <FieldLabel>Course length</FieldLabel>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(3, 1fr)",
+                gap: 8,
+              }}
+            >
+              {MINI_GOLF_LENGTH_OPTIONS.map((opt) => (
+                <OptionCard
+                  key={opt.holes}
+                  selected={miniGolfHoles === opt.holes}
+                  onClick={() => setMiniGolfHoles(opt.holes)}
                   label={opt.label}
                   subtitle={opt.subtitle}
                   center
