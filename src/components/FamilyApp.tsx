@@ -1911,12 +1911,16 @@ export default function FamilyApp({
     gameMutationSeqRef.current += 1;
     pendingGameMutationsRef.current += 1;
     try {
-      const res = await fetch(`/api/games/${encodeURIComponent(gameId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: decision }),
-      });
-      const json = (await res.json()) as {
+      const res = await fetchWithTimeout(
+        `/api/games/${encodeURIComponent(gameId)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: decision }),
+        },
+        15_000
+      );
+      const json = (await res.json().catch(() => ({}))) as {
         game?: FamilyGame;
         error?: string;
         serverNow?: string;
@@ -1953,7 +1957,6 @@ export default function FamilyApp({
     const existing = games.find((g) => g.id === gameId);
     if (!existing) return { ok: false, error: "Game not found." };
 
-    const previousGames = games;
     const gameDef = getGameDefinition(existing.gameType);
     const isSimultaneous = Boolean(gameDef?.simultaneous);
     const movingPlayerId = existing.currentTurnId;
@@ -2009,7 +2012,7 @@ export default function FamilyApp({
         },
         15_000
       );
-      const json = (await res.json()) as {
+      const json = (await res.json().catch(() => ({}))) as {
         game?: FamilyGame;
         error?: string;
         serverNow?: string;
@@ -2020,7 +2023,9 @@ export default function FamilyApp({
         if (isSimultaneous) {
           void pollSingleGame(gameId);
         } else {
-          setGames(previousGames);
+          setGames((prev) =>
+            prev.map((g) => (g.id === gameId ? existing : g))
+          );
           fireToast(errMsg);
           void pollGames();
         }
@@ -2071,13 +2076,13 @@ export default function FamilyApp({
     } catch (err) {
       const isTimeout = err instanceof DOMException && err.name === "AbortError";
       const errMsg = isTimeout
-        ? "Shot timed out — syncing table…"
+        ? "Move timed out — syncing board…"
         : "Network error while saving move.";
       if (!isSimultaneous) {
-        setGames(previousGames);
+        setGames((prev) => prev.map((g) => (g.id === gameId ? existing : g)));
         fireToast(errMsg);
-        void pollSingleGame(gameId);
       }
+      void pollSingleGame(gameId);
       return { ok: false, error: errMsg };
     } finally {
       pendingGameMutationsRef.current = Math.max(
@@ -2091,12 +2096,16 @@ export default function FamilyApp({
     gameMutationSeqRef.current += 1;
     pendingGameMutationsRef.current += 1;
     try {
-      const res = await fetch(`/api/games/${encodeURIComponent(gameId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "forfeit" }),
-      });
-      const json = (await res.json()) as {
+      const res = await fetchWithTimeout(
+        `/api/games/${encodeURIComponent(gameId)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "forfeit" }),
+        },
+        15_000
+      );
+      const json = (await res.json().catch(() => ({}))) as {
         game?: FamilyGame;
         error?: string;
         serverNow?: string;

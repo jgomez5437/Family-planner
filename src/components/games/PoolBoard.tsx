@@ -1344,10 +1344,10 @@ export function PoolBoard({
   }, [game.id]);
 
   // Fast 2.5s single-game poll while waiting for a remote opponent turn or invite acceptance
+  // (stays active while rolling so consecutive shots enqueue immediately with no extra gap)
   const waitingForRemoteOpponent =
     game.mode === "remote" &&
     hasSync &&
-    !isAnimating &&
     (game.status === "pending" ||
       (isActive && game.currentTurnId !== currentUser));
 
@@ -1360,6 +1360,11 @@ export function PoolBoard({
     }, 2500);
     return () => window.clearInterval(id);
   }, [waitingForRemoteOpponent, hasSync]);
+
+  // Close forfeit popover automatically if match stops being active
+  useEffect(() => {
+    if (!isActive) setConfirmForfeit(false);
+  }, [isActive]);
 
   const canInteractNow =
     isActive &&
@@ -1493,6 +1498,7 @@ export function PoolBoard({
       seq: shot.seq,
       isReplay: shot.isReplay,
     };
+    suppressNextToastRef.current = false;
     setShotToast(null);
     setIsAnimating(true);
     setAnimRunId((n) => n + 1);
